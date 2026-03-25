@@ -1,81 +1,119 @@
-## App
-The app has 4 artifacts:
-Models (LLM/Cloud APIs), Tools, Services, Agents.
+## System Design (App + Platform)
 
-The app has 4 top-level folders:
-Models/, Tools/, Services/, Agents/.
+This project is split into two independent products:
 
-Each artifact has a base class for uniform behavior.
-Concrete agents/tools/models inherit from these base classes.
+1. `App/`: business logic and user-facing app UI.
+2. `Platform/`: generic deployment control plane.
 
-Each artifact runs as a separate Docker image.
+The Platform must remain app-agnostic. The App must remain platform-portable.
 
-A docker-compose.yml defines the instances. One image can be reused with different env vars
-to create multiple agent instances (e.g., classify vs respond). Same for tools/models.
+---
 
-There is an orchestrator agent in orchestrator.py with the main logic (LangGraph-style flow).
-It runs as its own Docker image called orchestrator.
+## App Design
 
-The orchestrator is the main entry point for the app.
+### App responsibilities
 
-Each container exposes ports as needed; the Platform decides host-port mappings.
-Agents communicate via a2a. Tool images may host an MCP server if needed.
-The app has a config.yaml that lists agents/tools and their base URLs (no ports).
+- Define domain behavior only (agents, tools, orchestrator, models, services).
+- Expose APIs required for orchestration.
+- Serve the App web UI (dummy email input + response + trace).
+- Provide `config.yaml` describing components and service base names (no host ports).
 
-The Platform builds the Docker images; the app code must work on python:3.11-slim.
+### App artifact groups
 
-The app includes a web UI served by the app itself (not the Platform). The UI lets you
-submit a dummy email and shows the response plus a trace of tools/models called.
+- `Agents/` or `inboxpilot/agents/`: classify, fetch, respond.
+- `Tools/` or `inboxpilot/tools/`: calendar, imap, draft (and future tools).
+- `Services/` or `services/`: HTTP runtime entrypoints per component.
+- `Models/`: wrappers for LLM/cloud providers.
 
-## Platform
-The Platform is a generic deployment UI/runner for many apps. It is not coupled to any
-single app. It runs first and accepts app uploads.
+Concrete implementations inherit from base abstractions for consistent behavior.
 
-Platform UI flow:
-1) Upload a zip of the app (e.g., the App folder).
-2) Platform reads the app's config.yaml to detect agents/tools and their names.
-3) Platform asks for host ports for each detected agent/tool and the orchestrator.
-4) Platform builds and deploys the app with docker compose.
+### App runtime contracts
 
-The UI is minimal and clean (React, minimal overhead).
+- Orchestrator is the main entrypoint for end-user workflow.
+- Agent-to-agent and orchestrator-to-agent calls use A2A-style HTTP communication.
+- Event/trace flow can use Kafka.
+- App code must run on `python:3.11-slim`.
+- No platform-specific hardcoding in app logic.
 
-The Platform deploys all instances with the chosen ports and runs the app containers.
+### App packaging boundary
 
-The Platform can integrate with Kafka for logging/status if needed.
+- The App is uploaded as zip source.
+- Docker build/deploy assets are produced by Platform during runtime.
 
-The Platform handles build and port exposure; the app must declare services properly.
+---
 
-These are the module expectations for the app (loose guidance):
+## Platform Design
 
-Part I: Foundation and Repository Structure
-Focus: Establishing the structural blueprint and reproducible base environments.
-• Initialize a modular repository structure: inboxpilot/, services/, scripts/, a2a/.
-• Define core data schemas (inboxpilot/models.py, inboxpilot/state.py) using Pydantic.
-• Centralize system parameters in config.yaml.
+Platform is a generic UI + backend to build, store, deploy, and operate uploaded apps.
 
-Part II: Infrastructure and Agent Runtimes
-Focus: Provisioning the environment, defining discrete tools, and bootstrapping agent logic.
-• Provision and configure the target Linux server.
-• Develop discrete tools in inboxpilot/tools/ (calendar, imap, search) as isolated modules.
-• Develop agent logic in inboxpilot/agents/ (classify, fetch, respond) with LangGraph-style flow.
+### Platform UI flow
 
-Part III: Build, Package, Deploy and Test
-Focus: Component isolation and local validation.
-• Deploy agents locally as isolated endpoints.
-• Validate each agent API (FastAPI or sockets) before orchestration.
+1. Upload App zip.
+2. Inspect `config.yaml` and discover orchestrator/agents/tools.
+3. Ask operator for host ports per discovered component.
+4. Build images from uploaded source.
+5. Store build artifacts in MongoDB repository.
+6. Deploy selected build from repository.
+7. Show status, logs, endpoint URLs, and live instance state.
 
-Part IV: Orchestration, Master Node and Communications
-Focus: System bootstrapping and inter-agent networking.
-• Configure a2a handlers and integrate Kafka for event routing and state sync.
-• Define the system topology and networking in a root docker-compose.yml (inside the App).
-• Final bootstrap: docker-compose up --build
+### Four Platform parts (modular)
 
+### Part I: Repository
+Focus: persistent artifact store for portability and multi-machine readiness.
 
-Modules should exist, but exact function details can be loose and updated as needed.
+- Store build metadata, compose payloads, and image archives.
+- Use MongoDB + GridFS.
+- Support lookup by `build_id` (or latest by `deployment_id`).
+- Deploy stage must consume repository artifacts, not source rebuild.
 
-Make the code simple and concise. Use comments sparingly (only for non-obvious logic).
-Avoid dummy fallbacks; prefer real errors for debugging. No test scripts needed.
-Keep the code neat.
+### Part II: Infra and Runtime
+Focus: runtime materialization and execution environment.
 
-I want a single run.sh to start the Platform. The Platform UI then asks for the app zip
-and prompts for ports for each agent/tool. Assume one machine only.
+- Generate runtime Dockerfile and compose specs from app config + selected ports.
+- Keep host-port mappings platform-driven.
+- Support Kafka sidecar where required for event routing.
+- Keep runtime state files for active deployment and in-progress operation.
+
+### Part III: Build and Package
+Focus: deterministic image build and artifact publication.
+
+- Build images with Docker Compose build profile.
+- Export built images (`docker save`) and push archives to GridFS.
+- Persist deploy compose payload and component/port metadata.
+- Emit explicit build checkpoints and logs.
+
+### Part IV: Orchestration and Communications
+Focus: operation lifecycle and system observability.
+
+- Orchestrate inspect -> build -> deploy pipeline.
+- Manage stop previous / start new deployment lifecycle.
+- Provide API endpoints for status and recent logs.
+- Surface command-level progress to UI for debugging clarity.
+
+---
+
+## Non-Functional Rules
+
+- Keep modules small and explicit.
+- Prefer real failures over silent fallbacks.
+- Keep code concise; use comments only for non-obvious logic.
+- No test script requirement in this baseline.
+- Single-machine operation is the default mode.
+- `run.sh` starts Platform and ensures MongoDB is available.
+
+---
+
+## Minimum Contracts
+
+### App must provide
+
+- `config.yaml` with app, agents, and tools sections.
+- Python source compatible with `python:3.11-slim`.
+- Orchestrator API and App UI endpoint.
+
+### Platform must provide
+
+- Upload + inspect APIs.
+- Build API (source -> images -> repo artifact).
+- Deploy API (repo artifact -> running containers).
+- Status/log APIs for UI observability.
