@@ -1,0 +1,92 @@
+version: "3.9"
+
+services:
+  orchestrator:
+    build: .
+    command: python -m inboxpilot.services.orchestrator_service
+    environment:
+      CONFIG_PATH: /app/config.yaml
+      PORT: "8000"
+    ports:
+      - "${ORCH_PORT:-8000}:8000"
+    depends_on:
+      - kafka
+
+  classify-agent:
+    build: .
+    command: python -m inboxpilot.services.agent_service
+    environment:
+      CONFIG_PATH: /app/config.yaml
+      PORT: "8001"
+      AGENT_KIND: classify
+    ports:
+      - "${CLASSIFY_PORT:-8001}:8001"
+
+  fetch-agent:
+    build: .
+    command: python -m inboxpilot.services.agent_service
+    environment:
+      CONFIG_PATH: /app/config.yaml
+      PORT: "8002"
+      AGENT_KIND: fetch
+    ports:
+      - "${FETCH_PORT:-8002}:8002"
+
+  respond-agent:
+    build: .
+    command: python -m inboxpilot.services.agent_service
+    environment:
+      CONFIG_PATH: /app/config.yaml
+      PORT: "8003"
+      AGENT_KIND: respond
+    ports:
+      - "${RESPOND_PORT:-8003}:8003"
+
+  calendar-tool:
+    build: .
+    command: python -m inboxpilot.services.tool_service
+    environment:
+      CONFIG_PATH: /app/config.yaml
+      PORT: "8011"
+      TOOL_KIND: calendar
+    ports:
+      - "${CALENDAR_PORT:-8011}:8011"
+
+  imap-tool:
+    build: .
+    command: python -m inboxpilot.services.tool_service
+    environment:
+      CONFIG_PATH: /app/config.yaml
+      PORT: "8012"
+      TOOL_KIND: imap
+    ports:
+      - "${IMAP_PORT:-8012}:8012"
+
+  draft-tool:
+    build: .
+    command: python -m inboxpilot.services.tool_service
+    environment:
+      CONFIG_PATH: /app/config.yaml
+      PORT: "8013"
+      TOOL_KIND: draft
+    ports:
+      - "${DRAFT_PORT:-8013}:8013"
+
+  zookeeper:
+    image: bitnami/zookeeper:3.9
+    environment:
+      ALLOW_ANONYMOUS_LOGIN: "yes"
+    ports:
+      - "2181:2181"
+
+  kafka:
+    image: bitnami/kafka:3.6
+    environment:
+      KAFKA_CFG_ZOOKEEPER_CONNECT: "zookeeper:2181"
+      KAFKA_CFG_LISTENERS: "PLAINTEXT://:9092"
+      KAFKA_CFG_ADVERTISED_LISTENERS: "PLAINTEXT://kafka:9092"
+      ALLOW_PLAINTEXT_LISTENER: "yes"
+    ports:
+      - "9092:9092"
+    depends_on:
+      - zookeeper

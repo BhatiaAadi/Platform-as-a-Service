@@ -1,0 +1,16 @@
+app:
+  orchestrator_url: "http://orchestrator"
+
+agents:
+  classify: "http://classify-agent"
+  fetch: "http://fetch-agent"
+  respond: "http://respond-agent"
+
+tools:
+  calendar: "http://calendar-tool"
+  imap: "http://imap-tool"
+  draft: "http://draft-tool"
+
+kafka:
+  bootstrap_servers: "kafka:9092"
+  trace_topic: "inboxpilot-trace"
