@@ -14,8 +14,8 @@ bash run.sh
 ```
 
 - Platform UI: http://localhost:8080
-- Orchestrator API: http://localhost:8000 (after deployment)
+- App UI: http://localhost:8000 (after deployment)
 
-The platform UI lets you upload the App zip, configure ports, deploy the app, and run a demo email flow.
+The platform UI inspects an uploaded app zip, asks for ports based on the app config, and deploys the app.
 
-To deploy, zip the App folder and upload it in the UI.
+To deploy, zip the App folder and upload it in the UI. The deployed app serves its own UI.

@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>InboxPilot App</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;600&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      :root {
+        --ink: #0f172a;
+        --muted: #475569;
+        --line: #e2e8f0;
+        --surface: #ffffff;
+        --accent: #1d4ed8;
+        --accent-soft: #dbeafe;
+        --bg: radial-gradient(circle at top, #fef3c7 0%, #f8fafc 55%, #e2e8f0 100%);
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        font-family: "Space Grotesk", sans-serif;
+        color: var(--ink);
+        background: var(--bg);
+        min-height: 100vh;
+      }
+
+      header {
+        padding: 32px 24px 0;
+        max-width: 980px;
+        margin: 0 auto;
+      }
+
+      h1 {
+        font-size: 30px;
+        margin: 0 0 8px;
+      }
+
+      p {
+        margin: 0;
+        color: var(--muted);
+      }
+
+      .panel {
+        max-width: 980px;
+        margin: 24px auto 48px;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 18px;
+        padding: 24px;
+        box-shadow: 0 24px 48px rgba(15, 23, 42, 0.08);
+      }
+
+      label {
+        display: block;
+        font-size: 13px;
+        color: var(--muted);
+        margin: 16px 0 8px;
+      }
+
+      input,
+      textarea {
+        width: 100%;
+        padding: 10px 12px;
+        border-radius: 12px;
+        border: 1px solid var(--line);
+        font-family: inherit;
+      }
+
+      textarea {
+        min-height: 120px;
+        resize: vertical;
+      }
+
+      button {
+        margin-top: 16px;
+        padding: 12px 18px;
+        border-radius: 999px;
+        border: none;
+        background: var(--accent);
+        color: white;
+        font-weight: 600;
+        cursor: pointer;
+      }
+
+      .status {
+        margin-top: 16px;
+        font-size: 13px;
+        color: var(--muted);
+        white-space: pre-wrap;
+        background: var(--accent-soft);
+        padding: 12px;
+        border-radius: 12px;
+      }
+
+      .trace {
+        margin-top: 16px;
+        border-top: 1px solid var(--line);
+        padding-top: 12px;
+        font-size: 13px;
+        color: var(--muted);
+      }
+
+      @media (max-width: 640px) {
+        header {
+          padding: 24px 16px 0;
+        }
+
+        .panel {
+          margin: 16px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>InboxPilot Demo App</h1>
+      <p>Send a dummy email and watch the orchestration trace.</p>
+    </header>
+
+    <section class="panel">
+      <label>Sender</label>
+      <input id="sender" value="demo@inboxpilot.ai" />
+
+      <label>Subject</label>
+      <input id="subject" value="Meeting request" />
+
+      <label>Body</label>
+      <textarea id="body">Can we schedule a demo for next week?</textarea>
+
+      <button id="run">Run Orchestration</button>
+
+      <div id="status" class="status" hidden></div>
+      <div id="trace" class="trace" hidden></div>
+    </section>
+
+    <script>
+      const runButton = document.getElementById("run");
+      const statusEl = document.getElementById("status");
+      const traceEl = document.getElementById("trace");
+
+      runButton.addEventListener("click", async () => {
+        statusEl.hidden = true;
+        traceEl.hidden = true;
+
+        const payload = {
+          sender: document.getElementById("sender").value,
+          subject: document.getElementById("subject").value,
+          body: document.getElementById("body").value,
+        };
+
+        runButton.disabled = true;
+        runButton.textContent = "Running...";
+
+        try {
+          const response = await fetch("/orchestrate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+
+          const data = await response.json();
+          if (!response.ok) {
+            statusEl.textContent = data.detail || "Failed to run";
+            statusEl.hidden = false;
+            return;
+          }
+
+          statusEl.textContent = `Final reply: ${data.final_response?.reply || ""}`;
+          statusEl.hidden = false;
+          traceEl.textContent = JSON.stringify(data.steps, null, 2);
+          traceEl.hidden = false;
+        } catch (error) {
+          statusEl.textContent = error.message || "Request failed";
+          statusEl.hidden = false;
+        } finally {
+          runButton.disabled = false;
+          runButton.textContent = "Run Orchestration";
+        }
+      });
+    </script>
+  </body>
+</html>

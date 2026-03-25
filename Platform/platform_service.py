@@ -7,7 +7,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-import httpx
+import yaml
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
@@ -16,16 +16,6 @@ DATA_DIR = Path(__file__).resolve().parent / "data"
 UPLOADS_DIR = DATA_DIR / "uploads"
 DEPLOYMENTS_DIR = DATA_DIR / "deployments"
 ACTIVE_FILE = DATA_DIR / "active.json"
-
-REQUIRED_PORTS = {
-    "orchestrator": "ORCH_PORT",
-    "classify": "CLASSIFY_PORT",
-    "fetch": "FETCH_PORT",
-    "respond": "RESPOND_PORT",
-    "calendar": "CALENDAR_PORT",
-    "imap": "IMAP_PORT",
-    "draft": "DRAFT_PORT",
-}
 
 app = FastAPI(title="InboxPilot Platform")
 
@@ -41,20 +31,21 @@ def _save_active(data: dict[str, Any]) -> None:
     ACTIVE_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
-def _validate_ports(payload: dict[str, Any]) -> dict[str, str]:
-    ports = payload.get("ports")
+def _validate_ports(ports: dict[str, Any], components: list[dict[str, Any]]) -> dict[str, str]:
     if not isinstance(ports, dict):
         raise HTTPException(status_code=400, detail="Missing ports configuration")
-    missing = [key for key in REQUIRED_PORTS if key not in ports]
+    missing = [item["id"] for item in components if item["id"] not in ports]
     if missing:
         raise HTTPException(status_code=400, detail=f"Missing ports: {', '.join(missing)}")
     return {key: str(value) for key, value in ports.items()}
 
 
-def _write_env(ports: dict[str, str], app_root: Path) -> None:
+def _write_env(ports: dict[str, str], components: list[dict[str, Any]], app_root: Path) -> None:
     lines = []
-    for key, env_key in REQUIRED_PORTS.items():
-        lines.append(f"{env_key}={ports[key]}")
+    for item in components:
+        env_key = item["port_env"]
+        port_value = ports[item["id"]]
+        lines.append(f"{env_key}={port_value}")
     (app_root / ".env").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -66,6 +57,61 @@ def _find_app_root(extract_dir: Path) -> Path:
     if len(candidates) == 1:
         return candidates[0].parent
     raise HTTPException(status_code=400, detail="docker-compose.yml not found in zip")
+
+
+def _load_config(app_root: Path) -> dict[str, Any]:
+    config_path = app_root / "config.yaml"
+    if not config_path.exists():
+        raise HTTPException(status_code=400, detail="config.yaml not found in zip")
+    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    if not isinstance(config, dict):
+        raise HTTPException(status_code=400, detail="Invalid config format")
+    if "agents" not in config or "tools" not in config or "app" not in config:
+        raise HTTPException(status_code=400, detail="Config must include app, agents, tools")
+    return config
+
+
+def _build_components(config: dict[str, Any]) -> tuple[list[dict[str, Any]], str, str]:
+    components: list[dict[str, Any]] = []
+    app_config = config.get("app", {})
+    entrypoint_id = app_config.get("entrypoint", "orchestrator")
+    entrypoint_path = app_config.get("entrypoint_path", "/orchestrate")
+
+    components.append(
+        {
+            "id": "orchestrator",
+            "label": "Orchestrator",
+            "port_env": "ORCHESTRATOR_PORT",
+            "default_port": 8000,
+            "group": "app",
+        }
+    )
+
+    agents = config.get("agents", {})
+    for key in agents:
+        components.append(
+            {
+                "id": key,
+                "label": f"{key.replace('-', ' ').title()} Agent",
+                "port_env": f"{key.replace('-', '_').upper()}_PORT",
+                "default_port": 8000,
+                "group": "agents",
+            }
+        )
+
+    tools = config.get("tools", {})
+    for key in tools:
+        components.append(
+            {
+                "id": key,
+                "label": f"{key.replace('-', ' ').title()} Tool",
+                "port_env": f"{key.replace('-', '_').upper()}_PORT",
+                "default_port": 8000,
+                "group": "tools",
+            }
+        )
+
+    return components, entrypoint_id, entrypoint_path
 
 
 def _run_compose(app_root: Path, project_name: str, args: list[str]) -> str:
@@ -87,16 +133,10 @@ async def index() -> FileResponse:
     return FileResponse(web_root)
 
 
-@app.post("/api/deploy")
-async def deploy(file: UploadFile = File(...), payload: str = Form(...)) -> dict[str, Any]:
+@app.post("/api/inspect")
+async def inspect_app(file: UploadFile = File(...)) -> dict[str, Any]:
     if not file.filename.endswith(".zip"):
         raise HTTPException(status_code=400, detail="Only .zip files are supported")
-    try:
-        payload_data = json.loads(payload)
-    except json.JSONDecodeError as exc:
-        raise HTTPException(status_code=400, detail="Invalid payload JSON") from exc
-
-    ports = _validate_ports(payload_data)
 
     deployment_id = os.urandom(4).hex()
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
@@ -112,7 +152,42 @@ async def deploy(file: UploadFile = File(...), payload: str = Form(...)) -> dict
         archive.extractall(extract_dir)
 
     app_root = _find_app_root(extract_dir)
-    _write_env(ports, app_root)
+    config = _load_config(app_root)
+    components, entrypoint_id, entrypoint_path = _build_components(config)
+    metadata = {
+        "deployment_id": deployment_id,
+        "app_root": str(app_root),
+        "config": config,
+        "components": components,
+        "entrypoint_id": entrypoint_id,
+        "entrypoint_path": entrypoint_path,
+    }
+    (extract_dir / "metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+
+    return {
+        "deployment_id": deployment_id,
+        "app_id": config.get("app", {}).get("app_id", "unknown"),
+        "entrypoint": entrypoint_id,
+        "components": components,
+    }
+
+
+@app.post("/api/deploy")
+async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
+    deployment_id = payload.get("deployment_id")
+    if not deployment_id:
+        raise HTTPException(status_code=400, detail="deployment_id is required")
+
+    extract_dir = DEPLOYMENTS_DIR / deployment_id
+    if not extract_dir.exists():
+        raise HTTPException(status_code=404, detail="Deployment not found")
+
+    app_root = _find_app_root(extract_dir)
+    config = _load_config(app_root)
+    components, entrypoint_id, entrypoint_path = _build_components(config)
+
+    ports = _validate_ports(payload.get("ports", {}), components)
+    _write_env(ports, components, app_root)
 
     active = _load_active()
     if active:
@@ -127,7 +202,9 @@ async def deploy(file: UploadFile = File(...), payload: str = Form(...)) -> dict
             "deployment_id": deployment_id,
             "project_name": project_name,
             "app_root": str(app_root),
-            "orchestrator_port": ports["orchestrator"],
+            "entrypoint_id": entrypoint_id,
+            "entrypoint_path": entrypoint_path,
+            "entrypoint_port": ports[entrypoint_id],
         }
     )
 
@@ -138,24 +215,10 @@ async def deploy(file: UploadFile = File(...), payload: str = Form(...)) -> dict
     }
 
 
-@app.post("/api/orchestrate")
-async def orchestrate(payload: dict[str, Any]) -> dict[str, Any]:
-    active = _load_active()
-    if not active:
-        raise HTTPException(status_code=400, detail="No active deployment")
-    orchestrator_port = active["orchestrator_port"]
-    orchestrator_url = f"http://localhost:{orchestrator_port}/orchestrate"
-    async with httpx.AsyncClient(timeout=20.0) as client:
-        response = await client.post(orchestrator_url, json=payload)
-        if response.status_code >= 400:
-            raise HTTPException(status_code=response.status_code, detail=response.text)
-        return response.json()
-
-
 def main() -> None:
     import uvicorn
 
-    port = int(os.getenv("PORT", "8080"))
+    port = int(os.getenv("PORT", "8082"))
     uvicorn.run(app, host="0.0.0.0", port=port)
 
 

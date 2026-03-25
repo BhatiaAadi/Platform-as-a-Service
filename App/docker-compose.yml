@@ -8,7 +8,7 @@ services:
       CONFIG_PATH: /app/config.yaml
       PORT: "8000"
     ports:
-      - "${ORCH_PORT:-8000}:8000"
+      - "${ORCHESTRATOR_PORT:-8000}:8000"
     depends_on:
       - kafka
 

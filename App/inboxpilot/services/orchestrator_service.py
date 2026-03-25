@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
 
 from a2a.kafka_bus import KafkaBus
 from inboxpilot.config_loader import load_config
@@ -30,6 +32,12 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="InboxPilot Orchestrator", lifespan=lifespan)
+
+
+@app.get("/")
+async def index() -> FileResponse:
+    web_root = Path(__file__).resolve().parents[2] / "web" / "index.html"
+    return FileResponse(web_root)
 
 
 @app.get("/health")
