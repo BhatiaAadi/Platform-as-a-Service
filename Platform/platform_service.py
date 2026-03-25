@@ -15,7 +15,9 @@ from fastapi.responses import FileResponse
 DATA_DIR = Path(__file__).resolve().parent / "data"
 UPLOADS_DIR = DATA_DIR / "uploads"
 DEPLOYMENTS_DIR = DATA_DIR / "deployments"
+LOGS_DIR = DATA_DIR / "logs"
 ACTIVE_FILE = DATA_DIR / "active.json"
+STATUS_FILE = DATA_DIR / "status.json"
 
 app = FastAPI(title="InboxPilot Platform")
 
@@ -29,6 +31,26 @@ def _load_active() -> dict[str, Any] | None:
 def _save_active(data: dict[str, Any]) -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     ACTIVE_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def _load_status() -> list[dict[str, Any]]:
+    if not STATUS_FILE.exists():
+        return []
+    return json.loads(STATUS_FILE.read_text(encoding="utf-8"))
+
+
+def _save_status(items: list[dict[str, Any]]) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    STATUS_FILE.write_text(json.dumps(items[-200:], indent=2), encoding="utf-8")
+
+
+def _append_status(step: str, detail: str | None = None) -> None:
+    items = _load_status()
+    entry: dict[str, Any] = {"step": step}
+    if detail:
+        entry["detail"] = detail
+    items.append(entry)
+    _save_status(items)
 
 
 def _validate_ports(ports: dict[str, Any], components: list[dict[str, Any]]) -> dict[str, str]:
@@ -114,17 +136,28 @@ def _build_components(config: dict[str, Any]) -> tuple[list[dict[str, Any]], str
     return components, entrypoint_id, entrypoint_path
 
 
-def _run_compose(app_root: Path, project_name: str, args: list[str]) -> str:
-    result = subprocess.run(
-        ["docker", "compose", "--project-name", project_name] + args,
-        cwd=str(app_root),
-        capture_output=True,
-        text=True,
-    )
-    output = (result.stdout or "") + (result.stderr or "")
-    if result.returncode != 0:
-        raise HTTPException(status_code=500, detail=output.strip() or "Docker compose failed")
-    return output.strip()
+def _run_compose(app_root: Path, project_name: str, args: list[str], log_file: Path) -> str:
+    LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    with log_file.open("a", encoding="utf-8") as handle:
+        handle.write(f"$ docker compose --project-name {project_name} {' '.join(args)}\n")
+        process = subprocess.Popen(
+            ["docker", "compose", "--project-name", project_name] + args,
+            cwd=str(app_root),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        output_lines: list[str] = []
+        if process.stdout:
+            for line in process.stdout:
+                handle.write(line)
+                output_lines.append(line)
+        return_code = process.wait()
+
+    output = "".join(output_lines).strip()
+    if return_code != 0:
+        raise HTTPException(status_code=500, detail=output or "Docker compose failed")
+    return output
 
 
 @app.get("/")
@@ -138,6 +171,8 @@ async def inspect_app(file: UploadFile = File(...)) -> dict[str, Any]:
     if not file.filename.endswith(".zip"):
         raise HTTPException(status_code=400, detail="Only .zip files are supported")
 
+    _append_status("inspect_started", file.filename)
+
     deployment_id = os.urandom(4).hex()
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
     DEPLOYMENTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -145,15 +180,18 @@ async def inspect_app(file: UploadFile = File(...)) -> dict[str, Any]:
     zip_path = UPLOADS_DIR / f"{deployment_id}.zip"
     content = await file.read()
     zip_path.write_bytes(content)
+    _append_status("zip_saved", zip_path.name)
 
     extract_dir = DEPLOYMENTS_DIR / deployment_id
     extract_dir.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(zip_path, "r") as archive:
         archive.extractall(extract_dir)
+    _append_status("zip_extracted", deployment_id)
 
     app_root = _find_app_root(extract_dir)
     config = _load_config(app_root)
     components, entrypoint_id, entrypoint_path = _build_components(config)
+    _append_status("config_loaded", app_root.name)
     metadata = {
         "deployment_id": deployment_id,
         "app_root": str(app_root),
@@ -178,6 +216,8 @@ async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
     if not deployment_id:
         raise HTTPException(status_code=400, detail="deployment_id is required")
 
+    _append_status("deploy_started", deployment_id)
+
     extract_dir = DEPLOYMENTS_DIR / deployment_id
     if not extract_dir.exists():
         raise HTTPException(status_code=404, detail="Deployment not found")
@@ -188,14 +228,20 @@ async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
 
     ports = _validate_ports(payload.get("ports", {}), components)
     _write_env(ports, components, app_root)
+    _append_status("env_written", app_root.name)
 
     active = _load_active()
     if active:
         previous_root = Path(active["app_root"])
-        _run_compose(previous_root, active["project_name"], ["down"])
+        previous_log = Path(active.get("log_file", LOGS_DIR / "previous.log"))
+        _append_status("stopping_previous", active["project_name"])
+        _run_compose(previous_root, active["project_name"], ["down"], previous_log)
 
     project_name = f"inboxpilot_{deployment_id}"
-    compose_output = _run_compose(app_root, project_name, ["up", "--build", "-d"])
+    log_file = LOGS_DIR / f"{deployment_id}.log"
+    _append_status("compose_up", project_name)
+    compose_output = _run_compose(app_root, project_name, ["up", "--build", "-d"], log_file)
+    _append_status("deploy_complete", project_name)
 
     _save_active(
         {
@@ -205,6 +251,7 @@ async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
             "entrypoint_id": entrypoint_id,
             "entrypoint_path": entrypoint_path,
             "entrypoint_port": ports[entrypoint_id],
+            "log_file": str(log_file),
         }
     )
 
@@ -213,6 +260,26 @@ async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
         "project_name": project_name,
         "output": compose_output,
     }
+
+
+@app.get("/api/status")
+async def status() -> dict[str, Any]:
+    return {
+        "active": _load_active(),
+        "events": _load_status(),
+    }
+
+
+@app.get("/api/logs")
+async def logs() -> dict[str, Any]:
+    active = _load_active()
+    if not active:
+        raise HTTPException(status_code=400, detail="No active deployment")
+    log_path = Path(active.get("log_file", ""))
+    if not log_path.exists():
+        return {"lines": []}
+    lines = log_path.read_text(encoding="utf-8").splitlines()
+    return {"lines": lines[-200:]}
 
 
 def main() -> None:
