@@ -19,9 +19,13 @@ config = load_config()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     kafka_config = config.get("kafka")
+    max_retries = int(os.getenv("KAFKA_STARTUP_RETRIES", "30"))
+    retry_delay = float(os.getenv("KAFKA_RETRY_DELAY_SECONDS", "2.0"))
     bus = KafkaBus(
         bootstrap_servers=kafka_config["bootstrap_servers"],
         topic=kafka_config["trace_topic"],
+        max_retries=max_retries,
+        retry_delay_seconds=retry_delay,
     )
     await bus.start()
     app.state.orchestrator = Orchestrator(bus=bus)

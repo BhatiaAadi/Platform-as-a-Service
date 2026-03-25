@@ -129,6 +129,28 @@
         overflow: auto;
       }
 
+      .summary {
+        margin-top: 12px;
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 12px;
+        font-size: 13px;
+      }
+
+      .summary-row {
+        margin: 6px 0;
+        color: var(--muted);
+      }
+
+      .instance {
+        margin-top: 8px;
+        padding: 8px;
+        border-radius: 10px;
+        background: #f8fafc;
+        border: 1px solid var(--line);
+        font-size: 12px;
+      }
+
 
       @media (max-width: 640px) {
         header {
@@ -163,6 +185,7 @@
         const [uploadStatus, setUploadStatus] = useState("");
         const [events, setEvents] = useState([]);
         const [logs, setLogs] = useState([]);
+        const [deploymentSummary, setDeploymentSummary] = useState(null);
 
         const updatePort = (key, value) => {
           setPorts({ ...ports, [key]: value });
@@ -175,6 +198,13 @@
               if (statusResponse.ok) {
                 const statusData = await statusResponse.json();
                 setEvents(statusData.events || []);
+                if (statusData.main_url || statusData.instances) {
+                  setDeploymentSummary({
+                    main_url: statusData.main_url || "",
+                    orchestrator_api: statusData.orchestrator_api || "",
+                    instances: statusData.instances || [],
+                  });
+                }
               }
 
               const logResponse = await fetch("/api/logs");
@@ -227,6 +257,7 @@
           });
           setPorts(defaults);
           setUploadStatus("Ports loaded. Review and deploy.");
+          setDeploymentSummary(null);
         };
 
         const handleDeploy = async () => {
@@ -253,7 +284,12 @@
             return;
           }
 
-          setUploadStatus(`Deployment running: ${data.deployment_id}`);
+          setUploadStatus(`Deployment complete: ${data.deployment_id}`);
+          setDeploymentSummary({
+            main_url: data.main_url || "",
+            orchestrator_api: data.orchestrator_api || "",
+            instances: data.instances || [],
+          });
         };
 
         return React.createElement(
@@ -361,7 +397,22 @@
               "div",
               { className: "log" },
               logs.length ? logs.join("\n") : "No logs yet."
-            )
+            ),
+            deploymentSummary
+              ? React.createElement(
+                  "div",
+                  { className: "summary" },
+                  React.createElement("div", { className: "summary-row" }, `Main URL: ${deploymentSummary.main_url || "n/a"}`),
+                  React.createElement("div", { className: "summary-row" }, `Orchestrator API: ${deploymentSummary.orchestrator_api || "n/a"}`),
+                  (deploymentSummary.instances || []).map((instance) =>
+                    React.createElement(
+                      "div",
+                      { className: "instance", key: instance.id },
+                      `${instance.label} | service=${instance.service} | status=${instance.status} | url=${instance.url}`
+                    )
+                  )
+                )
+              : null
           )
         );
       }

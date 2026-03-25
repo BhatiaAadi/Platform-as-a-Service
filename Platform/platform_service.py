@@ -6,6 +6,7 @@ import subprocess
 import zipfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import yaml
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -17,6 +18,7 @@ UPLOADS_DIR = DATA_DIR / "uploads"
 DEPLOYMENTS_DIR = DATA_DIR / "deployments"
 LOGS_DIR = DATA_DIR / "logs"
 ACTIVE_FILE = DATA_DIR / "active.json"
+CURRENT_FILE = DATA_DIR / "current.json"
 STATUS_FILE = DATA_DIR / "status.json"
 
 app = FastAPI(title="InboxPilot Platform")
@@ -31,6 +33,22 @@ def _load_active() -> dict[str, Any] | None:
 def _save_active(data: dict[str, Any]) -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     ACTIVE_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def _load_current() -> dict[str, Any] | None:
+    if not CURRENT_FILE.exists():
+        return None
+    return json.loads(CURRENT_FILE.read_text(encoding="utf-8"))
+
+
+def _save_current(data: dict[str, Any]) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    CURRENT_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def _clear_current() -> None:
+    if CURRENT_FILE.exists():
+        CURRENT_FILE.unlink()
 
 
 def _load_status() -> list[dict[str, Any]]:
@@ -99,37 +117,53 @@ def _build_components(config: dict[str, Any]) -> tuple[list[dict[str, Any]], str
     entrypoint_id = app_config.get("entrypoint", "orchestrator")
     entrypoint_path = app_config.get("entrypoint_path", "/orchestrate")
 
+    next_port = 9100
+
+    def take_port() -> int:
+        nonlocal next_port
+        port = next_port
+        next_port += 1
+        return port
+
+    orchestrator_base = app_config.get("orchestrator_url", "http://orchestrator")
+    orchestrator_host = urlparse(orchestrator_base).hostname or "orchestrator"
+
     components.append(
         {
             "id": "orchestrator",
             "label": "Orchestrator",
             "port_env": "ORCHESTRATOR_PORT",
-            "default_port": 8000,
+            "default_port": take_port(),
             "group": "app",
+            "service_name": orchestrator_host,
         }
     )
 
     agents = config.get("agents", {})
-    for key in agents:
+    for key, value in agents.items():
+        service_name = urlparse(value).hostname or key
         components.append(
             {
                 "id": key,
                 "label": f"{key.replace('-', ' ').title()} Agent",
                 "port_env": f"{key.replace('-', '_').upper()}_PORT",
-                "default_port": 8000,
+                "default_port": take_port(),
                 "group": "agents",
+                "service_name": service_name,
             }
         )
 
     tools = config.get("tools", {})
-    for key in tools:
+    for key, value in tools.items():
+        service_name = urlparse(value).hostname or key
         components.append(
             {
                 "id": key,
                 "label": f"{key.replace('-', ' ').title()} Tool",
                 "port_env": f"{key.replace('-', '_').upper()}_PORT",
-                "default_port": 8000,
+                "default_port": take_port(),
                 "group": "tools",
+                "service_name": service_name,
             }
         )
 
@@ -139,7 +173,8 @@ def _build_components(config: dict[str, Any]) -> tuple[list[dict[str, Any]], str
 def _run_compose(app_root: Path, project_name: str, args: list[str], log_file: Path) -> str:
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
     with log_file.open("a", encoding="utf-8") as handle:
-        handle.write(f"$ docker compose --project-name {project_name} {' '.join(args)}\n")
+        command_line = f"$ docker compose --project-name {project_name} {' '.join(args)}"
+        handle.write(f"{command_line}\n")
         process = subprocess.Popen(
             ["docker", "compose", "--project-name", project_name] + args,
             cwd=str(app_root),
@@ -158,6 +193,37 @@ def _run_compose(app_root: Path, project_name: str, args: list[str], log_file: P
     if return_code != 0:
         raise HTTPException(status_code=500, detail=output or "Docker compose failed")
     return output
+
+
+def _compose_ps(project_name: str, app_root: Path) -> dict[str, str]:
+    result = subprocess.run(
+        ["docker", "compose", "--project-name", project_name, "ps", "--format", "json"],
+        cwd=str(app_root),
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        return {}
+
+    raw = (result.stdout or "").strip()
+    if not raw:
+        return {}
+
+    status_by_service: dict[str, str] = {}
+    try:
+        if raw.startswith("["):
+            rows = json.loads(raw)
+        else:
+            rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
+    except json.JSONDecodeError:
+        return {}
+
+    for row in rows:
+        service = row.get("Service") or row.get("service") or ""
+        state = row.get("State") or row.get("state") or "unknown"
+        if service:
+            status_by_service[service] = state
+    return status_by_service
 
 
 @app.get("/")
@@ -240,8 +306,23 @@ async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
     project_name = f"inboxpilot_{deployment_id}"
     log_file = LOGS_DIR / f"{deployment_id}.log"
     _append_status("compose_up", project_name)
-    compose_output = _run_compose(app_root, project_name, ["up", "--build", "-d"], log_file)
-    _append_status("deploy_complete", project_name)
+    _append_status("command", f"docker compose --project-name {project_name} up --build -d")
+    _save_current(
+        {
+            "deployment_id": deployment_id,
+            "project_name": project_name,
+            "log_file": str(log_file),
+        }
+    )
+    try:
+        compose_output = _run_compose(app_root, project_name, ["up", "--build", "-d"], log_file)
+        if compose_output:
+            _append_status("compose_output", compose_output[-400:])
+        _append_status("deploy_complete", project_name)
+    except HTTPException as exc:
+        _append_status("compose_failed", str(exc.detail))
+        _append_status("deploy_failed", str(exc.detail))
+        raise
 
     _save_active(
         {
@@ -252,30 +333,92 @@ async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
             "entrypoint_path": entrypoint_path,
             "entrypoint_port": ports[entrypoint_id],
             "log_file": str(log_file),
+            "components": components,
+            "ports": ports,
         }
     )
+    _clear_current()
+
+    state_map = _compose_ps(project_name, app_root)
+    deployed_instances = []
+    for item in components:
+        service_name = item.get("service_name", item["id"])
+        host_port = ports[item["id"]]
+        deployed_instances.append(
+            {
+                "id": item["id"],
+                "label": item["label"],
+                "group": item["group"],
+                "service": service_name,
+                "host_port": host_port,
+                "url": f"http://localhost:{host_port}",
+                "status": state_map.get(service_name, "unknown"),
+            }
+        )
+
+    main_url = f"http://localhost:{ports[entrypoint_id]}"
+    orchestrator_url = f"{main_url}{entrypoint_path}"
+
+    _append_status("main_url", main_url)
+    _append_status("orchestrator_api", orchestrator_url)
 
     return {
         "deployment_id": deployment_id,
         "project_name": project_name,
         "output": compose_output,
+        "main_url": main_url,
+        "orchestrator_api": orchestrator_url,
+        "instances": deployed_instances,
     }
 
 
 @app.get("/api/status")
 async def status() -> dict[str, Any]:
-    return {
-        "active": _load_active(),
+    active = _load_active()
+    payload: dict[str, Any] = {
+        "active": active,
+        "current": _load_current(),
         "events": _load_status(),
     }
+
+    if active:
+        app_root = Path(active["app_root"])
+        project_name = active["project_name"]
+        components = active.get("components", [])
+        ports = active.get("ports", {})
+        state_map = _compose_ps(project_name, app_root)
+        instances = []
+        for item in components:
+            service_name = item.get("service_name", item["id"])
+            host_port = ports.get(item["id"], "")
+            instances.append(
+                {
+                    "id": item["id"],
+                    "label": item["label"],
+                    "group": item["group"],
+                    "service": service_name,
+                    "host_port": host_port,
+                    "url": f"http://localhost:{host_port}" if host_port else "",
+                    "status": state_map.get(service_name, "unknown"),
+                }
+            )
+        payload["instances"] = instances
+        payload["main_url"] = f"http://localhost:{active['entrypoint_port']}"
+        payload["orchestrator_api"] = (
+            f"http://localhost:{active['entrypoint_port']}{active['entrypoint_path']}"
+        )
+
+    return payload
 
 
 @app.get("/api/logs")
 async def logs() -> dict[str, Any]:
     active = _load_active()
-    if not active:
-        raise HTTPException(status_code=400, detail="No active deployment")
-    log_path = Path(active.get("log_file", ""))
+    current = _load_current()
+    log_source = active or current
+    if not log_source:
+        return {"lines": []}
+    log_path = Path(log_source.get("log_file", ""))
     if not log_path.exists():
         return {"lines": []}
     lines = log_path.read_text(encoding="utf-8").splitlines()
@@ -285,7 +428,7 @@ async def logs() -> dict[str, Any]:
 def main() -> None:
     import uvicorn
 
-    port = int(os.getenv("PORT", "8082"))
+    port = int(os.getenv("PORT", "8080"))
     uvicorn.run(app, host="0.0.0.0", port=port)
 
 
