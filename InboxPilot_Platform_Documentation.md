@@ -43,36 +43,34 @@ and a **production mode** (connecting to a real Gmail IMAP inbox).
 ## High-Level Architecture Diagram
 
 ```
-                    ┌─────────────────────────────────────────┐
-                    │           USER INTERFACE                │
-                    │                                         │
-                    │  inboxpilot CLI   inboxpilot-dist CLI   │
-                    │  (Click + Rich)   (Click + Rich)        │
-                    └────────┬──────────────────┬─────────────┘
-                             │                  │
-              ┌──────────────┘                  └──────────────┐
-              ▼                                                ▼
-   ┌─────────────────────┐                  ┌────────────────────────────┐
-   │   MONOLITH MODE     │                  │   DISTRIBUTED A2A MODE     │
-   │                     │                  │                            │
-   │  LangGraph          │                  │  Supervisor        :8080   │
-   │  StateGraph          │                 │  (LangGraph + FastAPI)     │
-   │  (in-process)       │                  │         │                  │
-   │                     │                  │   POST /a2a (JSON-RPC)     │
-   │  fetch_agent        │                  │   ┌─────┼──────┐          │
-   │  classify_agent     │                  │   ▼     ▼      ▼          │
-   │  respond_agent      │                  │ fetch classify respond    │
-   │                     │                  │ :8001  :8002    :8003      │
-   └─────────────────────┘                  └────────────────────────────┘
-              │                                        │
-              ▼                                        ▼
-   ┌─────────────────────┐                  ┌────────────────────────────┐
-   │    EXTERNAL DEPS     │                 │     PaaS INFRASTRUCTURE    │
-   │                     │                  │                            │
-   │  Gmail IMAP         │                  │  Kafka + Zookeeper         │
-   │  Groq API (Llama 3) │                  │  repo-server (topology)    │
-   │  Local JSON DB      │                  │  Docker Compose            │
-   └─────────────────────┘                  └────────────────────────────┘
++---------------------------------------------+
+|             USER INTERFACE                   |
+|  inboxpilot CLI     inboxpilot-dist CLI      |
+|  (Click + Rich)     (Click + Rich)           |
++----------+-----------------+-----------------+
+           |                 |
+           v                 v
++---------------------+   +----------------------------+
+| MONOLITH MODE       |   | DISTRIBUTED A2A MODE       |
+|                     |   |                            |
+| LangGraph           |   | Supervisor        :8080    |
+| StateGraph          |   | (LangGraph + FastAPI)      |
+| (in-process)        |   |         |                  |
+|                     |   |   POST /a2a (JSON-RPC)     |
+| fetch_agent         |   |   +-----+------+           |
+| classify_agent      |   |   v     v      v           |
+| respond_agent       |   | fetch classify respond     |
+|                     |   | :8001  :8002   :8003       |
++----------+----------+   +-------------+--------------+
+           |                             |
+           v                             v
++---------------------+   +----------------------------+
+| EXTERNAL DEPS       |   | PaaS INFRASTRUCTURE        |
+|                     |   |                            |
+| Gmail IMAP          |   | Kafka + Zookeeper          |
+| Groq API (Llama 3)  |   | repo-server (topology)     |
+| Local JSON DB       |   | Docker Compose             |
++---------------------+   +----------------------------+
 ```
 
 ## Deployment Modes
@@ -307,34 +305,36 @@ and three conditional edge routers.
 ### State Machine Topology
 
 ```
-                        START
-                          │
-                   ┌──────▼──────┐
-                   │  fetch_node │
-                   └──────┬──────┘
-                 emails?  │  no emails
-                 ┌────────┘       └──── END
-                 ▼
-          ┌──────────────┐
-     ┌─── │ classify_node│
-     │    └──────┬───────┘
-     │           │
-     │    ┌──────▼──────────────────┐
-     │    │  category?              │
-     │    │  urgent/meeting → RESPOND│
-     │    │  newsletter/spam → SKIP │
-     │    │  personal → FLAG        │
-     │    └──────┬──────────────────┘
-     │           │ needs reply
-     │    ┌──────▼──────┐
-     │    │ respond_node│
-     │    └──────┬──────┘
-     │           │
-     │    ┌──────▼──────┐
-     └─── │ advance_node│
-          └──────┬──────┘
-                 │ more?    done?
-                 └── classify ──── END
+                       START
+                         |
+                  +--------------+
+                  |  fetch_node  |
+                  +--------------+
+                emails? |  no emails --> END
+                   +----+
+                   |
+                   v
+            +--------------+
+       +--- | classify_node| <-----------+
+       |    +--------------+             |
+       |           |                     |
+       |    +------------------------+   |
+       |    | category?              |   |
+       |    | urgent/meeting: RESPOND|   |
+       |    | newsletter/spam: SKIP  |   |
+       |    | personal: FLAG         |   |
+       |    +------------------------+   |
+       |           | needs reply         |
+       |    +--------------+             |
+       |    | respond_node |             |
+       |    +--------------+             |
+       |           |                     |
+       |    +--------------+             |
+       +--- | advance_node |-------------+
+            +--------------+
+                   |
+                   v (no more emails)
+                  END
 ```
 
 ### Node Implementations
@@ -866,34 +866,34 @@ A minimal FastAPI configuration server for the PaaS architecture:
 
 ```
 User runs "inboxpilot check" or "inboxpilot-dist check"
-         │
-         ▼
-    ┌─────────┐
-    │  FETCH   │  Connect to IMAP / generate demo emails
-    └────┬────┘
-         │ emails[]
-         ▼
-    ┌──────────┐
-    │ CLASSIFY  │◄────────────────────┐
-    └────┬─────┘                      │
-         │ ClassificationResult       │
-         ▼                            │
-    ┌──────────────────────┐          │
-    │ Category Routing      │         │
-    │                       │         │
-    │ urgent-action ──► RESPOND ──┐   │
-    │ meeting-request ─► RESPOND ─┤   │
-    │ newsletter ─────► ARCHIVE   │   │
-    │ notification ───► ARCHIVE   │   │
-    │ personal ───────► FLAG      │   │
-    │ spam ───────────► ARCHIVE   │   │
-    └───────────────────┬─────────┘   │
-                        │             │
-                   ┌────▼────┐        │
-                   │ ADVANCE  │───────┘
-                   └────┬────┘  (if more emails)
-                        │
-                        ▼ (no more emails)
+         |
+         v
+    +-----------+
+    |   FETCH   |  Connect to IMAP / generate demo emails
+    +-----------+
+         | emails[]
+         v
+    +-----------+
+    | CLASSIFY  | <----------------------------+
+    +-----------+                              |
+         | ClassificationResult                |
+         v                                     |
+    +----------------------------------+       |
+    | Category Routing                 |       |
+    |                                  |       |
+    | urgent-action ---> RESPOND ---+  |       |
+    | meeting-request -> RESPOND ---+  |       |
+    | newsletter ------> ARCHIVE    |  |       |
+    | notification ----> ARCHIVE    |  |       |
+    | personal --------> FLAG       |  |       |
+    | spam ------------> ARCHIVE    |  |       |
+    +----------------------------------+       |
+                        |                      |
+                   +-----------+               |
+                   |  ADVANCE  |---------------+
+                   +-----------+  (if more emails)
+                        |
+                        v (no more emails)
                       DONE
 ```
 
@@ -1031,78 +1031,78 @@ shutdown on `Ctrl+C`.
 
 ```
 InboxPilot-Agentic-App/
-│
-├── core/                          # Core business logic (inboxpilot package)
-│   ├── __init__.py
-│   ├── agents/
-│   │   ├── __init__.py
-│   │   ├── fetch_agent.py        # Email ingestion (IMAP + demo)
-│   │   ├── classify_agent.py     # Groq LLM classification
-│   │   └── respond_agent.py      # Groq LLM draft generation
-│   ├── tools/
-│   │   ├── __init__.py
-│   │   ├── imap_tool.py          # IMAP fetch (demo + real)
-│   │   ├── calendar_tool.py      # Free slot suggestions
-│   │   ├── draft_tool.py         # Save drafts to disk
-│   │   ├── search_tool.py        # Mock web search
-│   │   └── style_tool.py         # Writing style samples
-│   ├── orchestrator.py           # LangGraph state machine (monolith)
-│   ├── cli.py                    # inboxpilot CLI (check/review/config/learn/stats)
-│   ├── db.py                     # In-memory DB + JSON persistence
-│   ├── models.py                 # Pydantic data models
-│   ├── state.py                  # LangGraph InboxState TypedDict
-│   └── config_loader.py          # YAML config + .env loader
-│
-├── a2a/                          # Shared A2A protocol library
-│   ├── __init__.py
-│   ├── models.py                 # AgentCard, Task, A2ARequest/Response
-│   ├── server.py                 # FastAPI base server (JSON-RPC dispatcher)
-│   ├── client.py                 # Async HTTP client with 3x retry
-│   └── kafka_bus.py              # Kafka PlatformBus for PaaS messaging
-│
-├── services/                     # Distributed microservices
-│   ├── __init__.py
-│   ├── fetch-service/
-│   │   ├── __init__.py
-│   │   ├── main.py               # A2A server wrapping fetch_agent
-│   │   └── Dockerfile
-│   ├── classify-service/
-│   │   ├── __init__.py
-│   │   ├── main.py               # A2A server wrapping classify_agent
-│   │   └── Dockerfile
-│   ├── respond-service/
-│   │   ├── __init__.py
-│   │   ├── main.py               # A2A server wrapping respond_agent
-│   │   └── Dockerfile
-│   ├── supervisor/
-│   │   ├── __init__.py
-│   │   ├── graph.py              # Distributed LangGraph with A2A nodes
-│   │   ├── main.py               # PaaS master node (Kafka + repo-server)
-│   │   ├── cli.py                # inboxpilot-dist CLI
-│   │   └── Dockerfile
-│   └── agent-node/
-│       ├── main.py               # Generic PaaS agent runtime (Kafka consumer)
-│       └── Dockerfile
-│
-├── repo-server/
-│   ├── main.py                   # PaaS configuration repository server
-│   └── Dockerfile
-│
-├── scripts/                      # Local dev helper scripts
-│   ├── run_all_services.py       # Start all 4 A2A services locally
-│   ├── start_fetch.py
-│   ├── start_classify.py
-│   ├── start_respond.py
-│   └── start_supervisor.py
-│
-├── config.yaml                   # Application configuration
-├── main.py                       # Alt entry point (python main.py)
-├── pyproject.toml                # Package metadata + dependencies
-├── docker-compose.yml            # PaaS orchestration (6 containers)
-├── Dockerfile.base               # Shared base image for A2A services
-├── docker-base-setup.sh          # Script to generate Dockerfiles
-├── requirements.txt              # Minimal dependencies
-└── .env                          # Credentials (not committed)
+|
++-- core/                          # Core business logic (inboxpilot package)
+|   +-- __init__.py
+|   +-- agents/
+|   |   +-- __init__.py
+|   |   +-- fetch_agent.py        # Email ingestion (IMAP + demo)
+|   |   +-- classify_agent.py     # Groq LLM classification
+|   |   +-- respond_agent.py      # Groq LLM draft generation
+|   +-- tools/
+|   |   +-- __init__.py
+|   |   +-- imap_tool.py          # IMAP fetch (demo + real)
+|   |   +-- calendar_tool.py      # Free slot suggestions
+|   |   +-- draft_tool.py         # Save drafts to disk
+|   |   +-- search_tool.py        # Mock web search
+|   |   +-- style_tool.py         # Writing style samples
+|   +-- orchestrator.py           # LangGraph state machine (monolith)
+|   +-- cli.py                    # inboxpilot CLI (check/review/config/learn/stats)
+|   +-- db.py                     # In-memory DB + JSON persistence
+|   +-- models.py                 # Pydantic data models
+|   +-- state.py                  # LangGraph InboxState TypedDict
+|   +-- config_loader.py          # YAML config + .env loader
+|
++-- a2a/                          # Shared A2A protocol library
+|   +-- __init__.py
+|   +-- models.py                 # AgentCard, Task, A2ARequest/Response
+|   +-- server.py                 # FastAPI base server (JSON-RPC dispatcher)
+|   +-- client.py                 # Async HTTP client with 3x retry
+|   +-- kafka_bus.py              # Kafka PlatformBus for PaaS messaging
+|
++-- services/                     # Distributed microservices
+|   +-- __init__.py
+|   +-- fetch-service/
+|   |   +-- __init__.py
+|   |   +-- main.py               # A2A server wrapping fetch_agent
+|   |   +-- Dockerfile
+|   +-- classify-service/
+|   |   +-- __init__.py
+|   |   +-- main.py               # A2A server wrapping classify_agent
+|   |   +-- Dockerfile
+|   +-- respond-service/
+|   |   +-- __init__.py
+|   |   +-- main.py               # A2A server wrapping respond_agent
+|   |   +-- Dockerfile
+|   +-- supervisor/
+|   |   +-- __init__.py
+|   |   +-- graph.py              # Distributed LangGraph with A2A nodes
+|   |   +-- main.py               # PaaS master node (Kafka + repo-server)
+|   |   +-- cli.py                # inboxpilot-dist CLI
+|   |   +-- Dockerfile
+|   +-- agent-node/
+|       +-- main.py               # Generic PaaS agent runtime (Kafka consumer)
+|       +-- Dockerfile
+|
++-- repo-server/
+|   +-- main.py                   # PaaS configuration repository server
+|   +-- Dockerfile
+|
++-- scripts/                      # Local dev helper scripts
+|   +-- run_all_services.py       # Start all 4 A2A services locally
+|   +-- start_fetch.py
+|   +-- start_classify.py
+|   +-- start_respond.py
+|   +-- start_supervisor.py
+|
++-- config.yaml                   # Application configuration
++-- main.py                       # Alt entry point (python main.py)
++-- pyproject.toml                # Package metadata + dependencies
++-- docker-compose.yml            # PaaS orchestration (6 containers)
++-- Dockerfile.base               # Shared base image for A2A services
++-- docker-base-setup.sh          # Script to generate Dockerfiles
++-- requirements.txt              # Minimal dependencies
++-- .env                          # Credentials (not committed)
 ```
 
 \newpage
@@ -1136,12 +1136,12 @@ InboxPilot-Agentic-App/
 | Package           | Version   | Purpose                               |
 |-------------------|-----------|---------------------------------------|
 | `langgraph`       | >= 0.2.0  | State machine orchestration           |
-| `langchain-groq`  | >= 0.1.0  | Groq LLM integration                 |
-| `langchain-core`  | >= 0.2.0  | LangChain base abstractions          |
+| `langchain-groq`  | >= 0.1.0  | Groq LLM integration                  |
+| `langchain-core`  | >= 0.2.0  | LangChain base abstractions           |
 | `pydantic`        | >= 2.0.0  | Data validation and serialization     |
 | `pyyaml`          | >= 6.0    | YAML configuration parsing            |
 | `click`           | >= 8.1.0  | CLI argument parsing                  |
-| `rich`            | >= 13.0.0 | Terminal formatting and tables         |
+| `rich`            | >= 13.0.0 | Terminal formatting and tables        |
 | `python-dotenv`   | >= 1.0.0  | Environment variable loading          |
 
 ## Distributed Dependencies (optional `[distributed]`)
@@ -1149,53 +1149,53 @@ InboxPilot-Agentic-App/
 | Package           | Version   | Purpose                               |
 |-------------------|-----------|---------------------------------------|
 | `fastapi`         | >= 0.115.0| HTTP API framework                    |
-| `uvicorn[standard]`| >= 0.30.0| ASGI server                          |
+| `uvicorn[standard]`| >= 0.30.0| ASGI server                           |
 | `httpx`           | >= 0.27.0 | Async HTTP client                     |
 
 ## PaaS Dependencies (runtime)
 
-| Package           | Purpose                                        |
-|-------------------|-------------------------------------------------|
-| `kafka-python`    | Kafka producer/consumer                        |
-| `confluent-kafka` | Docker images for Kafka and Zookeeper           |
+| Package           | Purpose                                           |
+|-------------------|---------------------------------------------------|
+| `kafka-python`    | Kafka producer/consumer                           |
+| `confluent-kafka` | Docker images for Kafka and Zookeeper             |
 
 \newpage
 
 # Appendix A: Email Category Decision Matrix
 
 ```
-                    ┌─────────────────────────┐
-                    │    Incoming Email         │
-                    └───────────┬──────────────┘
-                                │
-                    ┌───────────▼──────────────┐
-                    │  LLM Classification       │
-                    │  (Groq Llama 3.3 70b)     │
-                    └───────────┬──────────────┘
-                                │
-              ┌─────────────────┼─────────────────┐
-              │                 │                   │
-         Needs Reply       Auto-Archive          Flag
-              │                 │                   │
-    ┌─────────┴────┐    ┌──────┴──────┐    ┌──────┴─────┐
-    │urgent-action │    │ newsletter  │    │  personal   │
-    │meeting-req   │    │ notification│    │             │
-    └──────┬───────┘    │ spam        │    └─────────────┘
-           │            └─────────────┘
-    ┌──────▼───────┐
-    │ Draft Reply   │
-    │ (Llama 3.1 8b)│
-    └──────┬───────┘
-           │
-    ┌──────▼───────┐
-    │ Save to DB    │
-    │ + demo_drafts/│
-    └──────┬───────┘
-           │
-    ┌──────▼───────────┐
-    │ Await Human       │
-    │ Approval (review) │
-    └──────────────────┘
+                 +-------------------+
+                 |  Incoming Email   |
+                 +--------+----------+
+                          |
+                 +--------v----------+
+                 | LLM Classification |
+                 | (Groq Llama 3.3)   |
+                 +--------+----------+
+                          |
+          +---------------+---------------+
+          |               |               |
+     Needs Reply     Auto-Archive       Flag
+          |               |               |
+  +-------+------+ +------+------+ +------+------+
+  |urgent-action | |newsletter   | |  personal   |
+  |meeting-req   | |notification | |             |
+  +-------+------+ |spam         | +-------------+
+          |        +-------------+
+  +-------v--------+
+  | Draft Reply     |
+  | (Llama 3.1 8b)  |
+  +-------+---------+
+          |
+  +-------v--------+
+  | Save to DB      |
+  | + demo_drafts/  |
+  +-------+---------+
+          |
+  +-------v----------+
+  | Await Human       |
+  | Approval (review) |
+  +-------------------+
 ```
 
 # Appendix B: Environment Variables Reference
