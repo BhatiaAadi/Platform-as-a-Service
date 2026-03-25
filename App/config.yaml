@@ -5,6 +5,7 @@ agents:
   classify: "http://classify-agent"
   fetch: "http://fetch-agent"
   respond: "http://respond-agent"
+  test: "http://test-agent"
 
 tools:
   calendar: "http://calendar-tool"

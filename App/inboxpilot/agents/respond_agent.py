@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 from inboxpilot.agents.base import BaseAgent
 from inboxpilot.models import AgentRequest, AgentResponse, ToolRequest
 from inboxpilot.config_loader import load_config, resolve_service_url
@@ -14,7 +16,10 @@ class RespondAgent(BaseAgent):
         self._client = A2AClient()
 
     async def run(self, request: AgentRequest) -> AgentResponse:
-        calendar_base = resolve_service_url(self._config["tools"]["calendar"], 8011)
+        calendar_port = int(os.environ["CALENDAR_TOOL_PORT"])
+        draft_port = int(os.environ["DRAFT_TOOL_PORT"])
+
+        calendar_base = resolve_service_url(self._config["tools"]["calendar"], calendar_port)
         calendar_url = f"{calendar_base}/run"
         calendar_payload = ToolRequest(
             trace_id=request.trace_id,
@@ -30,7 +35,7 @@ class RespondAgent(BaseAgent):
             f"Slots: {calendar_response.get('result', {}).get('available_slots')}"
         )
 
-        draft_base = resolve_service_url(self._config["tools"]["draft"], 8013)
+        draft_base = resolve_service_url(self._config["tools"]["draft"], draft_port)
         draft_url = f"{draft_base}/run"
         draft_payload = ToolRequest(
             trace_id=request.trace_id,

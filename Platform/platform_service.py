@@ -2,228 +2,34 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import zipfile
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
-import yaml
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
-
-DATA_DIR = Path(__file__).resolve().parent / "data"
-UPLOADS_DIR = DATA_DIR / "uploads"
-DEPLOYMENTS_DIR = DATA_DIR / "deployments"
-LOGS_DIR = DATA_DIR / "logs"
-ACTIVE_FILE = DATA_DIR / "active.json"
-CURRENT_FILE = DATA_DIR / "current.json"
-STATUS_FILE = DATA_DIR / "status.json"
+from platform_core.commands import run_cmd, run_compose
+from platform_core.config import DEPLOYMENTS_DIR, LOGS_DIR, UPLOADS_DIR
+from platform_core.inspector import build_components, find_app_root, load_config, validate_ports
+from platform_core.repository import (
+    load_build_artifact,
+    materialize_deploy_compose,
+    restore_images_from_artifact,
+    store_build_artifact,
+)
+from platform_core.runtime import compose_ps, prepare_runtime_files
+from platform_core.state_store import (
+    append_status,
+    clear_current,
+    load_active,
+    load_current,
+    load_status,
+    save_active,
+    save_current,
+)
 
 app = FastAPI(title="InboxPilot Platform")
-
-
-def _load_active() -> dict[str, Any] | None:
-    if not ACTIVE_FILE.exists():
-        return None
-    return json.loads(ACTIVE_FILE.read_text(encoding="utf-8"))
-
-
-def _save_active(data: dict[str, Any]) -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    ACTIVE_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
-
-
-def _load_current() -> dict[str, Any] | None:
-    if not CURRENT_FILE.exists():
-        return None
-    return json.loads(CURRENT_FILE.read_text(encoding="utf-8"))
-
-
-def _save_current(data: dict[str, Any]) -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    CURRENT_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
-
-
-def _clear_current() -> None:
-    if CURRENT_FILE.exists():
-        CURRENT_FILE.unlink()
-
-
-def _load_status() -> list[dict[str, Any]]:
-    if not STATUS_FILE.exists():
-        return []
-    return json.loads(STATUS_FILE.read_text(encoding="utf-8"))
-
-
-def _save_status(items: list[dict[str, Any]]) -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    STATUS_FILE.write_text(json.dumps(items[-200:], indent=2), encoding="utf-8")
-
-
-def _append_status(step: str, detail: str | None = None) -> None:
-    items = _load_status()
-    entry: dict[str, Any] = {"step": step}
-    if detail:
-        entry["detail"] = detail
-    items.append(entry)
-    _save_status(items)
-
-
-def _validate_ports(ports: dict[str, Any], components: list[dict[str, Any]]) -> dict[str, str]:
-    if not isinstance(ports, dict):
-        raise HTTPException(status_code=400, detail="Missing ports configuration")
-    missing = [item["id"] for item in components if item["id"] not in ports]
-    if missing:
-        raise HTTPException(status_code=400, detail=f"Missing ports: {', '.join(missing)}")
-    return {key: str(value) for key, value in ports.items()}
-
-
-def _write_env(ports: dict[str, str], components: list[dict[str, Any]], app_root: Path) -> None:
-    lines = []
-    for item in components:
-        env_key = item["port_env"]
-        port_value = ports[item["id"]]
-        lines.append(f"{env_key}={port_value}")
-    (app_root / ".env").write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-
-def _find_app_root(extract_dir: Path) -> Path:
-    direct = extract_dir / "docker-compose.yml"
-    if direct.exists():
-        return extract_dir
-    candidates = list(extract_dir.rglob("docker-compose.yml"))
-    if len(candidates) == 1:
-        return candidates[0].parent
-    raise HTTPException(status_code=400, detail="docker-compose.yml not found in zip")
-
-
-def _load_config(app_root: Path) -> dict[str, Any]:
-    config_path = app_root / "config.yaml"
-    if not config_path.exists():
-        raise HTTPException(status_code=400, detail="config.yaml not found in zip")
-    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    if not isinstance(config, dict):
-        raise HTTPException(status_code=400, detail="Invalid config format")
-    if "agents" not in config or "tools" not in config or "app" not in config:
-        raise HTTPException(status_code=400, detail="Config must include app, agents, tools")
-    return config
-
-
-def _build_components(config: dict[str, Any]) -> tuple[list[dict[str, Any]], str, str]:
-    components: list[dict[str, Any]] = []
-    app_config = config.get("app", {})
-    entrypoint_id = app_config.get("entrypoint", "orchestrator")
-    entrypoint_path = app_config.get("entrypoint_path", "/orchestrate")
-
-    next_port = 9100
-
-    def take_port() -> int:
-        nonlocal next_port
-        port = next_port
-        next_port += 1
-        return port
-
-    orchestrator_base = app_config.get("orchestrator_url", "http://orchestrator")
-    orchestrator_host = urlparse(orchestrator_base).hostname or "orchestrator"
-
-    components.append(
-        {
-            "id": "orchestrator",
-            "label": "Orchestrator",
-            "port_env": "ORCHESTRATOR_PORT",
-            "default_port": take_port(),
-            "group": "app",
-            "service_name": orchestrator_host,
-        }
-    )
-
-    agents = config.get("agents", {})
-    for key, value in agents.items():
-        service_name = urlparse(value).hostname or key
-        components.append(
-            {
-                "id": key,
-                "label": f"{key.replace('-', ' ').title()} Agent",
-                "port_env": f"{key.replace('-', '_').upper()}_PORT",
-                "default_port": take_port(),
-                "group": "agents",
-                "service_name": service_name,
-            }
-        )
-
-    tools = config.get("tools", {})
-    for key, value in tools.items():
-        service_name = urlparse(value).hostname or key
-        components.append(
-            {
-                "id": key,
-                "label": f"{key.replace('-', ' ').title()} Tool",
-                "port_env": f"{key.replace('-', '_').upper()}_PORT",
-                "default_port": take_port(),
-                "group": "tools",
-                "service_name": service_name,
-            }
-        )
-
-    return components, entrypoint_id, entrypoint_path
-
-
-def _run_compose(app_root: Path, project_name: str, args: list[str], log_file: Path) -> str:
-    LOGS_DIR.mkdir(parents=True, exist_ok=True)
-    with log_file.open("a", encoding="utf-8") as handle:
-        command_line = f"$ docker compose --project-name {project_name} {' '.join(args)}"
-        handle.write(f"{command_line}\n")
-        process = subprocess.Popen(
-            ["docker", "compose", "--project-name", project_name] + args,
-            cwd=str(app_root),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
-        output_lines: list[str] = []
-        if process.stdout:
-            for line in process.stdout:
-                handle.write(line)
-                output_lines.append(line)
-        return_code = process.wait()
-
-    output = "".join(output_lines).strip()
-    if return_code != 0:
-        raise HTTPException(status_code=500, detail=output or "Docker compose failed")
-    return output
-
-
-def _compose_ps(project_name: str, app_root: Path) -> dict[str, str]:
-    result = subprocess.run(
-        ["docker", "compose", "--project-name", project_name, "ps", "--format", "json"],
-        cwd=str(app_root),
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        return {}
-
-    raw = (result.stdout or "").strip()
-    if not raw:
-        return {}
-
-    status_by_service: dict[str, str] = {}
-    try:
-        if raw.startswith("["):
-            rows = json.loads(raw)
-        else:
-            rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
-    except json.JSONDecodeError:
-        return {}
-
-    for row in rows:
-        service = row.get("Service") or row.get("service") or ""
-        state = row.get("State") or row.get("state") or "unknown"
-        if service:
-            status_by_service[service] = state
-    return status_by_service
 
 
 @app.get("/")
@@ -237,7 +43,7 @@ async def inspect_app(file: UploadFile = File(...)) -> dict[str, Any]:
     if not file.filename.endswith(".zip"):
         raise HTTPException(status_code=400, detail="Only .zip files are supported")
 
-    _append_status("inspect_started", file.filename)
+    append_status("inspect_started", file.filename)
 
     deployment_id = os.urandom(4).hex()
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
@@ -246,18 +52,18 @@ async def inspect_app(file: UploadFile = File(...)) -> dict[str, Any]:
     zip_path = UPLOADS_DIR / f"{deployment_id}.zip"
     content = await file.read()
     zip_path.write_bytes(content)
-    _append_status("zip_saved", zip_path.name)
+    append_status("zip_saved", zip_path.name)
 
     extract_dir = DEPLOYMENTS_DIR / deployment_id
     extract_dir.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(zip_path, "r") as archive:
         archive.extractall(extract_dir)
-    _append_status("zip_extracted", deployment_id)
+    append_status("zip_extracted", deployment_id)
 
-    app_root = _find_app_root(extract_dir)
-    config = _load_config(app_root)
-    components, entrypoint_id, entrypoint_path = _build_components(config)
-    _append_status("config_loaded", app_root.name)
+    app_root = find_app_root(extract_dir)
+    config = load_config(app_root)
+    components, entrypoint_id, entrypoint_path = build_components(config)
+    append_status("config_loaded", app_root.name)
     metadata = {
         "deployment_id": deployment_id,
         "app_root": str(app_root),
@@ -276,59 +82,110 @@ async def inspect_app(file: UploadFile = File(...)) -> dict[str, Any]:
     }
 
 
-@app.post("/api/deploy")
-async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
+@app.post("/api/build")
+async def build(payload: dict[str, Any]) -> dict[str, Any]:
     deployment_id = payload.get("deployment_id")
     if not deployment_id:
         raise HTTPException(status_code=400, detail="deployment_id is required")
 
-    _append_status("deploy_started", deployment_id)
+    append_status("build_started", deployment_id)
 
     extract_dir = DEPLOYMENTS_DIR / deployment_id
     if not extract_dir.exists():
         raise HTTPException(status_code=404, detail="Deployment not found")
 
-    app_root = _find_app_root(extract_dir)
-    config = _load_config(app_root)
-    components, entrypoint_id, entrypoint_path = _build_components(config)
+    app_root = find_app_root(extract_dir)
+    config = load_config(app_root)
+    components, entrypoint_id, entrypoint_path = build_components(config)
+    ports = validate_ports(payload.get("ports", {}), components)
 
-    ports = _validate_ports(payload.get("ports", {}), components)
-    _write_env(ports, components, app_root)
-    _append_status("env_written", app_root.name)
-
-    active = _load_active()
-    if active:
-        previous_root = Path(active["app_root"])
-        previous_log = Path(active.get("log_file", LOGS_DIR / "previous.log"))
-        _append_status("stopping_previous", active["project_name"])
-        _run_compose(previous_root, active["project_name"], ["down"], previous_log)
-
-    project_name = f"inboxpilot_{deployment_id}"
-    log_file = LOGS_DIR / f"{deployment_id}.log"
-    _append_status("compose_up", project_name)
-    _append_status("command", f"docker compose --project-name {project_name} up --build -d")
-    _save_current(
-        {
-            "deployment_id": deployment_id,
-            "project_name": project_name,
-            "log_file": str(log_file),
-        }
+    runtime_root, build_compose, deploy_compose, image_tags, specs = prepare_runtime_files(
+        deployment_id,
+        app_root,
+        ports,
     )
-    try:
-        compose_output = _run_compose(app_root, project_name, ["up", "--build", "-d"], log_file)
-        if compose_output:
-            _append_status("compose_output", compose_output[-400:])
-        _append_status("deploy_complete", project_name)
-    except HTTPException as exc:
-        _append_status("compose_failed", str(exc.detail))
-        _append_status("deploy_failed", str(exc.detail))
-        raise
 
-    _save_active(
+    build_id = os.urandom(6).hex()
+    project_name = f"inboxpilot_build_{build_id[:8]}"
+    log_file = LOGS_DIR / f"build_{build_id}.log"
+
+    save_current({"phase": "build", "build_id": build_id, "log_file": str(log_file)})
+    append_status("runtime_generated", str(runtime_root))
+    append_status(
+        "build_command",
+        f"docker compose -f {build_compose} --project-name {project_name} build",
+    )
+
+    run_cmd(
+        ["docker", "compose", "-f", str(build_compose), "--project-name", project_name, "build"],
+        cwd=runtime_root,
+        log_file=log_file,
+    )
+    append_status("build_images_complete", build_id)
+
+    store_build_artifact(
+        build_id=build_id,
+        deployment_id=deployment_id,
+        entrypoint_id=entrypoint_id,
+        entrypoint_path=entrypoint_path,
+        components=components,
+        ports=ports,
+        image_tags=image_tags,
+        deploy_compose=deploy_compose.read_text(encoding="utf-8"),
+        log_file=log_file,
+        append_status=append_status,
+    )
+
+    clear_current()
+    append_status("build_complete", build_id)
+
+    return {
+        "build_id": build_id,
+        "deployment_id": deployment_id,
+        "image_count": len(specs),
+    }
+
+
+@app.post("/api/deploy")
+async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
+    artifact = load_build_artifact(
+        build_id=payload.get("build_id"),
+        deployment_id=payload.get("deployment_id"),
+    )
+    build_id = artifact["build_id"]
+    append_status("deploy_started", build_id)
+
+    runtime_root, compose_file = materialize_deploy_compose(build_id, artifact["compose_deploy"])
+    project_name = f"inboxpilot_{build_id[:8]}"
+    log_file = LOGS_DIR / f"deploy_{build_id}.log"
+    save_current({"phase": "deploy", "build_id": build_id, "log_file": str(log_file)})
+
+    active = load_active()
+    if active:
+        previous_root = Path(active["runtime_root"])
+        previous_compose = Path(
+            active.get("compose_file", str(previous_root / "docker-compose.deploy.yml"))
+        )
+        previous_log = Path(active.get("log_file", LOGS_DIR / "previous.log"))
+        append_status("stopping_previous", active["project_name"])
+        run_compose(previous_root, active["project_name"], ["down"], previous_log, previous_compose)
+
+    restore_images_from_artifact(artifact, log_file, append_status)
+
+    append_status("deploy_command", f"docker compose -f {compose_file} --project-name {project_name} up -d")
+    run_compose(runtime_root, project_name, ["up", "-d"], log_file, compose_file)
+
+    components = artifact["components"]
+    ports = artifact["ports"]
+    entrypoint_id = artifact["entrypoint_id"]
+    entrypoint_path = artifact["entrypoint_path"]
+
+    save_active(
         {
-            "deployment_id": deployment_id,
+            "build_id": build_id,
             "project_name": project_name,
-            "app_root": str(app_root),
+            "runtime_root": str(runtime_root),
+            "compose_file": str(compose_file),
             "entrypoint_id": entrypoint_id,
             "entrypoint_path": entrypoint_path,
             "entrypoint_port": ports[entrypoint_id],
@@ -337,9 +194,9 @@ async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
             "ports": ports,
         }
     )
-    _clear_current()
+    clear_current()
 
-    state_map = _compose_ps(project_name, app_root)
+    state_map = compose_ps(project_name, runtime_root, compose_file)
     deployed_instances = []
     for item in components:
         service_name = item.get("service_name", item["id"])
@@ -359,13 +216,13 @@ async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
     main_url = f"http://localhost:{ports[entrypoint_id]}"
     orchestrator_url = f"{main_url}{entrypoint_path}"
 
-    _append_status("main_url", main_url)
-    _append_status("orchestrator_api", orchestrator_url)
+    append_status("main_url", main_url)
+    append_status("orchestrator_api", orchestrator_url)
+    append_status("deploy_complete", build_id)
 
     return {
-        "deployment_id": deployment_id,
+        "build_id": build_id,
         "project_name": project_name,
-        "output": compose_output,
         "main_url": main_url,
         "orchestrator_api": orchestrator_url,
         "instances": deployed_instances,
@@ -374,19 +231,22 @@ async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
 
 @app.get("/api/status")
 async def status() -> dict[str, Any]:
-    active = _load_active()
+    active = load_active()
     payload: dict[str, Any] = {
         "active": active,
-        "current": _load_current(),
-        "events": _load_status(),
+        "current": load_current(),
+        "events": load_status(),
     }
 
     if active:
-        app_root = Path(active["app_root"])
+        runtime_root = Path(active["runtime_root"])
+        compose_file = Path(
+            active.get("compose_file", str(runtime_root / "docker-compose.deploy.yml"))
+        )
         project_name = active["project_name"]
         components = active.get("components", [])
         ports = active.get("ports", {})
-        state_map = _compose_ps(project_name, app_root)
+        state_map = compose_ps(project_name, runtime_root, compose_file)
         instances = []
         for item in components:
             service_name = item.get("service_name", item["id"])
@@ -413,8 +273,8 @@ async def status() -> dict[str, Any]:
 
 @app.get("/api/logs")
 async def logs() -> dict[str, Any]:
-    active = _load_active()
-    current = _load_current()
+    active = load_active()
+    current = load_current()
     log_source = active or current
     if not log_source:
         return {"lines": []}

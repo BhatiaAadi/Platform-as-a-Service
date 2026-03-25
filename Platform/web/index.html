@@ -166,7 +166,7 @@
   <body>
     <header>
       <h1>InboxPilot Platform</h1>
-      <p>Upload a deployment zip, assign ports, and deploy the app.</p>
+      <p>Upload app zip, assign ports, build artifacts to MongoDB, then deploy from repository.</p>
     </header>
 
     <div id="root" class="grid"></div>
@@ -179,6 +179,7 @@
       function App() {
         const [zipFile, setZipFile] = useState(null);
         const [deploymentId, setDeploymentId] = useState("");
+        const [buildId, setBuildId] = useState("");
         const [components, setComponents] = useState([]);
         const [groups, setGroups] = useState({ app: [], agents: [], tools: [] });
         const [ports, setPorts] = useState({});
@@ -258,11 +259,12 @@
           setPorts(defaults);
           setUploadStatus("Ports loaded. Review and deploy.");
           setDeploymentSummary(null);
+          setBuildId("");
         };
 
-        const handleDeploy = async () => {
+        const handleBuild = async () => {
           if (!deploymentId) {
-            setUploadStatus("Inspect the app before deploying.");
+            setUploadStatus("Inspect the app before building.");
             return;
           }
 
@@ -271,7 +273,34 @@
             ports,
           };
 
-          setUploadStatus("Deploying...");
+          setUploadStatus("Building images and storing artifacts in MongoDB...");
+          const response = await fetch("/api/build", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+
+          const data = await response.json();
+          if (!response.ok) {
+            setUploadStatus(data.detail || "Build failed.");
+            return;
+          }
+
+          setBuildId(data.build_id);
+          setUploadStatus(`Build complete: ${data.build_id}`);
+        };
+
+        const handleDeploy = async () => {
+          if (!buildId) {
+            setUploadStatus("Build the app first.");
+            return;
+          }
+
+          const payload = {
+            build_id: buildId,
+          };
+
+          setUploadStatus("Deploying from MongoDB artifacts...");
           const response = await fetch("/api/deploy", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -368,8 +397,15 @@
             components.length
               ? React.createElement(
                   "button",
+                  { onClick: handleBuild },
+                  "Build App"
+                )
+              : null,
+            buildId
+              ? React.createElement(
+                  "button",
                   { onClick: handleDeploy },
-                  "Deploy App"
+                  "Deploy Built App"
                 )
               : null,
             uploadStatus

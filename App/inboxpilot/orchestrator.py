@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import uuid
 from typing import Any
 
@@ -21,14 +22,18 @@ class Orchestrator:
         trace_id = str(uuid.uuid4())
         state = WorkflowState(trace_id=trace_id)
 
-        classify_base = resolve_service_url(self._config["agents"]["classify"], 8001)
+        classify_port = int(os.environ["CLASSIFY_SERVICE_PORT"])
+        fetch_port = int(os.environ["FETCH_SERVICE_PORT"])
+        respond_port = int(os.environ["RESPOND_SERVICE_PORT"])
+
+        classify_base = resolve_service_url(self._config["agents"]["classify"], classify_port)
         classify_url = f"{classify_base}/run"
         classify_request = AgentRequest(trace_id=trace_id, email=email, context={}).model_dump()
         classify_response = await self._client.post_json(classify_url, classify_request)
         state.add_event("classify", "agent", classify_request, classify_response)
         await self._emit(trace_id, "classify", classify_response)
 
-        fetch_base = resolve_service_url(self._config["agents"]["fetch"], 8002)
+        fetch_base = resolve_service_url(self._config["agents"]["fetch"], fetch_port)
         fetch_url = f"{fetch_base}/run"
         fetch_request = AgentRequest(
             trace_id=trace_id,
@@ -39,7 +44,7 @@ class Orchestrator:
         state.add_event("fetch", "agent", fetch_request, fetch_response)
         await self._emit(trace_id, "fetch", fetch_response)
 
-        respond_base = resolve_service_url(self._config["agents"]["respond"], 8003)
+        respond_base = resolve_service_url(self._config["agents"]["respond"], respond_port)
         respond_url = f"{respond_base}/run"
         respond_request = AgentRequest(
             trace_id=trace_id,
