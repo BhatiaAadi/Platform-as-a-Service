@@ -64,6 +64,12 @@ class RespondAgent(BaseAgent):
                     return {"value": output}
         return {}
 
+    @staticmethod
+    def _has_any_slot(reply: str, slots: list[str]) -> bool:
+        if not reply or not slots:
+            return False
+        return any(slot in reply for slot in slots)
+
     async def run(self, request: AgentRequest) -> AgentResponse:
         prompt = (
             f"Sender: {request.email.sender}\n"
@@ -76,10 +82,21 @@ class RespondAgent(BaseAgent):
         messages = result.get("messages", [])
         tool_calls = self._extract_tool_calls(messages)
 
+        calendar_output = self._tool_output(tool_calls, "calendar")
+        slots = calendar_output.get("available_slots", []) if isinstance(calendar_output, dict) else []
+        if not isinstance(slots, list):
+            slots = []
+
         draft_output = self._tool_output(tool_calls, "draft")
         reply = str(draft_output.get("draft", "")).strip()
         if not reply:
-            reply = self._final_message_text(messages)
+            raise RuntimeError("Draft tool did not return reply text")
+
+        if not slots:
+            raise RuntimeError("Calendar tool returned no available_slots")
+
+        if not self._has_any_slot(reply, slots):
+            raise RuntimeError("Draft reply does not include any calendar slot")
 
         return AgentResponse(
             trace_id=request.trace_id,

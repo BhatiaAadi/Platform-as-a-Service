@@ -13,6 +13,7 @@ tools:
   calendar: "http://calendar-tool"
   imap: "http://imap-tool"
   draft: "http://draft-tool"
+  get_groq_api: "http://get-groq-api"
 
 model:
   provider: "groq"
@@ -52,16 +53,13 @@ components:
       AGENT_KIND: "respond"
 
   calendar:
-    command: "python -m inboxpilot.services.tool_service"
-    env:
-      TOOL_KIND: "calendar"
+    command: "python -m inboxpilot.services.calendar_service"
 
   imap:
-    command: "python -m inboxpilot.services.tool_service"
-    env:
-      TOOL_KIND: "imap"
+    command: "python -m inboxpilot.services.imap_service"
 
   draft:
-    command: "python -m inboxpilot.services.tool_service"
-    env:
-      TOOL_KIND: "draft"
+    command: "python -m inboxpilot.services.draft_service"
+
+  get_groq_api:
+    command: "python -m inboxpilot.services.groq_api_service"

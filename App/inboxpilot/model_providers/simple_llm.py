@@ -14,7 +14,11 @@ class SimpleLLMModel(BaseModelProvider):
     name = "groq-llm"
 
     def __init__(self) -> None:
-        self._model_name = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+        config = load_config()
+        configured = config.get("model", {}).get("model_name")
+        self._model_name = os.getenv("GROQ_MODEL") or str(configured or "").strip()
+        if not self._model_name:
+            raise RuntimeError("Missing model name; set GROQ_MODEL or config model.model_name")
         self._api_service_url = self._resolve_api_service_url()
 
     def _resolve_api_service_url(self) -> str:
@@ -23,9 +27,11 @@ class SimpleLLMModel(BaseModelProvider):
             return env_url
 
         config = load_config()
-        default_url = str(
-            config.get("secrets", {}).get("groq_api_service_url", "http://get-groq-api/run")
-        )
+        secrets_cfg = config.get("secrets", {})
+        raw_default = secrets_cfg.get("groq_api_service_url") if isinstance(secrets_cfg, dict) else None
+        if not isinstance(raw_default, str) or not raw_default.strip():
+            raise RuntimeError("Missing required config: secrets.groq_api_service_url")
+        default_url = raw_default
 
         for name in ("GET_GROQ_API_SERVICE_PORT", "GET_GROQ_API_PORT"):
             raw = os.getenv(name)

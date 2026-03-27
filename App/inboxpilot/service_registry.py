@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from typing import Any
+from urllib.parse import urlparse
 
 from inboxpilot.config_loader import resolve_service_url
 
@@ -42,4 +43,10 @@ def resolve_component_url(
     if default_port is not None:
         return resolve_service_url(base_url, default_port)
 
-    return base_url.rstrip("/")
+    parsed = urlparse(base_url)
+    if parsed.port is not None:
+        return base_url.rstrip("/")
+
+    raise RuntimeError(
+        f"Unable to resolve dynamic port for {section}.{component}; expected env var from platform"
+    )
