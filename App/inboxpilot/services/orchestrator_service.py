@@ -9,11 +9,13 @@ from fastapi.responses import FileResponse
 
 from a2a.kafka_bus import KafkaBus
 from inboxpilot.config_loader import load_config
+from inboxpilot.logging_utils import get_logger
 from inboxpilot.models import EmailInput, OrchestratorResponse
 from inboxpilot.orchestrator import Orchestrator
 
 
 config = load_config()
+logger = get_logger("services.orchestrator")
 
 
 @asynccontextmanager
@@ -27,11 +29,14 @@ async def lifespan(app: FastAPI):
         max_retries=max_retries,
         retry_delay_seconds=retry_delay,
     )
+    logger.info("Starting orchestrator bus bootstrap=%s topic=%s", kafka_config["bootstrap_servers"], kafka_config["trace_topic"])
     await bus.start()
     app.state.orchestrator = Orchestrator(bus=bus)
+    logger.info("Orchestrator startup complete")
     try:
         yield
     finally:
+        logger.info("Stopping orchestrator bus")
         await bus.stop()
 
 
@@ -53,8 +58,12 @@ async def health() -> dict[str, str]:
 async def orchestrate(payload: EmailInput) -> OrchestratorResponse:
     try:
         orchestrator = app.state.orchestrator
-        return await orchestrator.run(payload)
+        logger.info("Orchestrate start sender=%s subject=%s", payload.sender, payload.subject)
+        response = await orchestrator.run(payload)
+        logger.info("Orchestrate success trace_id=%s", response.trace_id)
+        return response
     except Exception as exc:
+        logger.exception("Orchestrate failed sender=%s subject=%s", payload.sender, payload.subject)
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
@@ -62,6 +71,7 @@ def main() -> None:
     import uvicorn
 
     port = int(os.getenv("PORT", "8000"))
+    logger.info("Starting orchestrator service port=%s", port)
     uvicorn.run(app, host="0.0.0.0", port=port)
 
 

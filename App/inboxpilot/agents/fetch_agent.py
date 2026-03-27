@@ -8,7 +8,6 @@ from langgraph.prebuilt import create_react_agent
 
 from a2a.client import A2AClient
 from inboxpilot.agents.base import BaseAgent
-from inboxpilot.config_loader import load_config
 from inboxpilot.models import AgentRequest, AgentResponse, ToolRequest
 from inboxpilot.service_registry import resolve_component_url
 
@@ -17,7 +16,7 @@ class FetchAgent(BaseAgent):
     name = "fetch"
 
     def __init__(self) -> None:
-        self._config = load_config()
+        super().__init__()
         self._client = A2AClient()
         model = self._build_model()
 
