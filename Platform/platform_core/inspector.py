@@ -8,6 +8,51 @@ import yaml
 from fastapi import HTTPException
 
 
+def _has_explicit_port(url: str) -> bool:
+    parsed = urlparse(url)
+    try:
+        return parsed.port is not None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid service URL '{url}': {exc}") from exc
+
+
+def _validate_dynamic_config(config: dict[str, Any]) -> None:
+    if "ports" in config:
+        raise HTTPException(
+            status_code=400,
+            detail="config.yaml must not include a top-level 'ports' section",
+        )
+
+    app_cfg = config.get("app", {})
+    orchestrator_url = app_cfg.get("orchestrator_url")
+    if isinstance(orchestrator_url, str) and _has_explicit_port(orchestrator_url):
+        raise HTTPException(
+            status_code=400,
+            detail="app.orchestrator_url must not contain a hardcoded port",
+        )
+
+    for section in ("agents", "tools"):
+        section_data = config.get(section, {})
+        if not isinstance(section_data, dict):
+            continue
+        for name, raw_url in section_data.items():
+            if isinstance(raw_url, str) and _has_explicit_port(raw_url):
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"{section}.{name} must not contain a hardcoded port; use host-only URL"
+                    ),
+                )
+
+    secrets_cfg = config.get("secrets", {})
+    groq_url = secrets_cfg.get("groq_api_service_url") if isinstance(secrets_cfg, dict) else None
+    if isinstance(groq_url, str) and _has_explicit_port(groq_url):
+        raise HTTPException(
+            status_code=400,
+            detail="secrets.groq_api_service_url must not contain a hardcoded port",
+        )
+
+
 def find_app_root(extract_dir: Path) -> Path:
     direct = extract_dir / "config.yaml"
     if direct.exists():
@@ -28,6 +73,7 @@ def load_config(app_root: Path) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Invalid config format")
     if "app" not in config:
         raise HTTPException(status_code=400, detail="Config must include an 'app' section")
+    _validate_dynamic_config(config)
     return config
 
 

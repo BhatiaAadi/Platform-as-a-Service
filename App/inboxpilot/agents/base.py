@@ -9,7 +9,7 @@ from langchain_groq import ChatGroq
 
 from inboxpilot.config_loader import load_config
 from inboxpilot.models import AgentRequest, AgentResponse
-not_grok_key = "GROQ_API_KEY_PLACEHOLDER"
+grok_key = "GROQ_API_KEY_PLACEHOLDER"
 
 class BaseAgent(ABC):
     name: str
