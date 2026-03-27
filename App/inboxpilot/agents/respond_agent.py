@@ -1,11 +1,16 @@
 from __future__ import annotations
 
-import os
+import json
+from typing import Any
 
-from inboxpilot.agents.base import BaseAgent
-from inboxpilot.models import AgentRequest, AgentResponse, ToolRequest
-from inboxpilot.config_loader import load_config, resolve_service_url
+from langchain_core.tools import tool
+from langgraph.prebuilt import create_react_agent
+
 from a2a.client import A2AClient
+from inboxpilot.agents.base import BaseAgent
+from inboxpilot.config_loader import load_config
+from inboxpilot.models import AgentRequest, AgentResponse, ToolRequest
+from inboxpilot.service_registry import resolve_component_url
 
 
 class RespondAgent(BaseAgent):
@@ -14,41 +19,71 @@ class RespondAgent(BaseAgent):
     def __init__(self) -> None:
         self._config = load_config()
         self._client = A2AClient()
+        model = self._build_model()
 
-    async def run(self, request: AgentRequest) -> AgentResponse:
-        calendar_port = int(os.environ["CALENDAR_TOOL_PORT"])
-        draft_port = int(os.environ["DRAFT_TOOL_PORT"])
+        @tool("calendar")
+        async def calendar(_: str = "") -> str:
+            """Fetch available calendar slots for scheduling."""
+            tool_base = resolve_component_url(self._config, "tools", "calendar")
+            tool_payload = ToolRequest(trace_id="graph", payload={}).model_dump()
+            tool_response = await self._client.post_json(f"{tool_base}/run", tool_payload)
+            return json.dumps(tool_response.get("result", {}))
 
-        calendar_base = resolve_service_url(self._config["tools"]["calendar"], calendar_port)
-        calendar_url = f"{calendar_base}/run"
-        calendar_payload = ToolRequest(
-            trace_id=request.trace_id,
-            payload={},
-        ).model_dump()
-        calendar_response = await self._client.post_json(calendar_url, calendar_payload)
+        @tool("draft")
+        async def draft(prompt: str) -> str:
+            """Generate a polished reply email from context."""
+            tool_base = resolve_component_url(self._config, "tools", "draft")
+            tool_payload = ToolRequest(trace_id="graph", payload={"prompt": prompt}).model_dump()
+            tool_response = await self._client.post_json(f"{tool_base}/run", tool_payload)
+            return json.dumps(tool_response.get("result", {}))
 
-        prompt = (
-            f"Email from {request.email.sender}: {request.email.subject}. "
-            f"Body: {request.email.body}. "
-            f"Category: {request.context.get('category')}. "
-            f"Thread: {request.context.get('thread')}. "
-            f"Slots: {calendar_response.get('result', {}).get('available_slots')}"
+        self._graph = create_react_agent(
+            model,
+            tools=[calendar, draft],
+            messages_modifier=(
+                "You create outbound email replies. First call calendar once. Then call draft once with a "
+                "complete prompt containing sender, subject, body, category, thread context, and available slots. "
+                "Return a concise final confirmation after tools run."
+            ),
         )
 
-        draft_base = resolve_service_url(self._config["tools"]["draft"], draft_port)
-        draft_url = f"{draft_base}/run"
-        draft_payload = ToolRequest(
-            trace_id=request.trace_id,
-            payload={"prompt": prompt},
-        ).model_dump()
-        draft_response = await self._client.post_json(draft_url, draft_payload)
+    @staticmethod
+    def _tool_output(tool_calls: list[dict[str, Any]], tool_name: str) -> dict[str, Any]:
+        for call in reversed(tool_calls):
+            if call.get("tool") != tool_name:
+                continue
+            output = call.get("output")
+            if isinstance(output, dict):
+                return output
+            if isinstance(output, str):
+                try:
+                    parsed = json.loads(output)
+                    if isinstance(parsed, dict):
+                        return parsed
+                except json.JSONDecodeError:
+                    return {"value": output}
+        return {}
+
+    async def run(self, request: AgentRequest) -> AgentResponse:
+        prompt = (
+            f"Sender: {request.email.sender}\n"
+            f"Subject: {request.email.subject}\n"
+            f"Body: {request.email.body}\n"
+            f"Category: {request.context.get('category', 'unknown')}\n"
+            f"Thread: {request.context.get('thread', {})}"
+        )
+        result = await self._graph.ainvoke({"messages": [("user", prompt)]})
+        messages = result.get("messages", [])
+        tool_calls = self._extract_tool_calls(messages)
+
+        draft_output = self._tool_output(tool_calls, "draft")
+        reply = str(draft_output.get("draft", "")).strip()
+        if not reply:
+            reply = self._final_message_text(messages)
 
         return AgentResponse(
             trace_id=request.trace_id,
             agent=self.name,
-            data={"reply": draft_response.get("result", {}).get("draft", "")},
-            tool_calls=[
-                {"tool": "calendar", "output": calendar_response.get("result", {})},
-                {"tool": "draft", "output": draft_response.get("result", {})},
-            ],
+            data={"reply": reply},
+            tool_calls=tool_calls,
         )

@@ -103,6 +103,8 @@ async def build(payload: dict[str, Any]) -> dict[str, Any]:
         deployment_id,
         app_root,
         ports,
+        components,
+        config,
     )
 
     build_id = os.urandom(6).hex()

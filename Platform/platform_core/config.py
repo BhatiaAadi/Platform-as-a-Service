@@ -14,13 +14,3 @@ STATUS_FILE = DATA_DIR / "status.json"
 
 MONGO_URI = os.getenv("MONGODB_URI", "mongodb://localhost:27017")
 MONGO_DB = os.getenv("PLATFORM_DB", "platform_repo")
-
-REQUIRED_COMPONENT_IDS = {
-    "orchestrator",
-    "classify",
-    "fetch",
-    "respond",
-    "calendar",
-    "imap",
-    "draft",
-}

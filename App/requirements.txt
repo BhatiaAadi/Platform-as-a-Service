@@ -5,3 +5,6 @@ pydantic==2.8.2
 PyYAML==6.0.2
 aiokafka==0.10.0
 python-multipart==0.0.9
+langgraph==0.2.46
+langchain-core==0.3.19
+langchain-groq==0.2.0 
