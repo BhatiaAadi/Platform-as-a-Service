@@ -180,12 +180,17 @@ class KafkaRPC:
                         payload={"result": result},
                     )
                 except Exception as exc:  # noqa: BLE001
+                    cid = raw.get("correlation_id", "")
+                    src = raw.get("source", "unknown")
                     reply = KafkaEnvelope(
                         msg_type="reply",
                         source=self._service_name,
                         destination=raw.get("source", ""),
-                        correlation_id=raw.get("correlation_id", ""),
-                        payload={"error": str(exc)},
+                        correlation_id=cid,
+                        payload={
+                            "error": f"{type(exc).__name__}: {exc}",
+                            "source": src,
+                        },
                     )
                 await self._bus.publish(TOPIC_REPLIES, reply)
         except asyncio.CancelledError:

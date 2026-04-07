@@ -14,7 +14,7 @@ from inboxpilot.config_loader import load_config
 from inboxpilot.logging_utils import attach_kafka_handler, get_logger
 
 
-logger = get_logger("services.get_groq_api")
+logger = get_logger("services.groq_api")
 config = load_config()
 
 
