@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>InboxPilot Platform</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;600&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      :root {
+        --ink: #0f172a;
+        --muted: #475569;
+        --line: #e2e8f0;
+        --surface: #ffffff;
+        --accent: #0f766e;
+        --accent-soft: #ccfbf1;
+        --bg: linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%);
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        font-family: "Space Grotesk", sans-serif;
+        color: var(--ink);
+        background: var(--bg);
+        min-height: 100vh;
+      }
+
+      header {
+        padding: 32px 24px 0;
+        max-width: 1100px;
+        margin: 0 auto;
+      }
+
+      h1 {
+        font-size: 32px;
+        margin: 0 0 8px;
+      }
+
+      p {
+        margin: 0;
+        color: var(--muted);
+      }
+
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+        gap: 24px;
+        padding: 24px;
+        max-width: 1100px;
+        margin: 0 auto 48px;
+      }
+
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 20px;
+        padding: 24px;
+        box-shadow: 0 20px 40px rgba(15, 23, 42, 0.08);
+      }
+
+      .card h2 {
+        margin-top: 0;
+        font-size: 20px;
+      }
+
+      .card h3 {
+        margin: 18px 0 8px;
+        font-size: 14px;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: var(--muted);
+      }
+
+      label {
+        display: block;
+        font-size: 13px;
+        color: var(--muted);
+        margin: 16px 0 8px;
+      }
+
+      input,
+      textarea {
+        width: 100%;
+        padding: 10px 12px;
+        border-radius: 12px;
+        border: 1px solid var(--line);
+        font-family: inherit;
+      }
+
+
+      button {
+        margin-top: 16px;
+        padding: 12px 18px;
+        border-radius: 999px;
+        border: none;
+        background: var(--accent);
+        color: white;
+        font-weight: 600;
+        cursor: pointer;
+      }
+
+      .status {
+        margin-top: 12px;
+        font-size: 13px;
+        color: var(--muted);
+        white-space: pre-wrap;
+        background: var(--accent-soft);
+        padding: 12px;
+        border-radius: 12px;
+      }
+
+      .log {
+        margin-top: 12px;
+        font-size: 12px;
+        color: var(--muted);
+        background: #0f172a;
+        color: #e2e8f0;
+        padding: 12px;
+        border-radius: 12px;
+        max-height: 220px;
+        overflow: auto;
+      }
+
+      .summary {
+        margin-top: 12px;
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        padding: 12px;
+        font-size: 13px;
+      }
+
+      .summary-row {
+        margin: 6px 0;
+        color: var(--muted);
+      }
+
+      .instance {
+        margin-top: 8px;
+        padding: 8px;
+        border-radius: 10px;
+        background: #f8fafc;
+        border: 1px solid var(--line);
+        font-size: 12px;
+      }
+
+
+      @media (max-width: 640px) {
+        header {
+          padding: 24px 16px 0;
+        }
+
+        .grid {
+          padding: 16px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>InboxPilot Platform</h1>
+      <p>Upload app zip, assign ports, build artifacts to MongoDB, then deploy from repository.</p>
+    </header>
+
+    <div id="root" class="grid"></div>
+
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script>
+      const { useEffect, useState } = React;
+
+      function App() {
+        const [zipFile, setZipFile] = useState(null);
+        const [deploymentId, setDeploymentId] = useState("");
+        const [buildId, setBuildId] = useState("");
+        const [components, setComponents] = useState([]);
+        const [groups, setGroups] = useState({ app: [], agents: [], tools: [] });
+        const [ports, setPorts] = useState({});
+        const [uploadStatus, setUploadStatus] = useState("");
+        const [events, setEvents] = useState([]);
+        const [logs, setLogs] = useState([]);
+        const [deploymentSummary, setDeploymentSummary] = useState(null);
+
+        const updatePort = (key, value) => {
+          setPorts({ ...ports, [key]: value });
+        };
+
+        useEffect(() => {
+          const interval = setInterval(async () => {
+            try {
+              const statusResponse = await fetch("/api/status");
+              if (statusResponse.ok) {
+                const statusData = await statusResponse.json();
+                setEvents(statusData.events || []);
+                if (statusData.main_url || statusData.instances) {
+                  setDeploymentSummary({
+                    main_url: statusData.main_url || "",
+                    orchestrator_api: statusData.orchestrator_api || "",
+                    instances: statusData.instances || [],
+                  });
+                }
+              }
+
+              const logResponse = await fetch("/api/logs");
+              if (logResponse.ok) {
+                const logData = await logResponse.json();
+                setLogs(logData.lines || []);
+              }
+            } catch (error) {
+              // silent polling
+            }
+          }, 2000);
+
+          return () => clearInterval(interval);
+        }, []);
+
+        const handleInspect = async () => {
+          if (!zipFile) {
+            setUploadStatus("Please select a zip file first.");
+            return;
+          }
+          const formData = new FormData();
+          formData.append("file", zipFile);
+          setUploadStatus("Inspecting...");
+          const response = await fetch("/api/inspect", {
+            method: "POST",
+            body: formData,
+          });
+
+          const data = await response.json();
+          if (!response.ok) {
+            setUploadStatus(data.detail || "Upload failed.");
+            return;
+          }
+
+          setDeploymentId(data.deployment_id);
+          const items = data.components || [];
+          setComponents(items);
+          const grouped = { app: [], agents: [], tools: [] };
+          items.forEach((item) => {
+            const group = item.group || "app";
+            if (!grouped[group]) {
+              grouped[group] = [];
+            }
+            grouped[group].push(item);
+          });
+          setGroups(grouped);
+          const defaults = {};
+          items.forEach((item) => {
+            defaults[item.id] = String(item.default_port || "");
+          });
+          setPorts(defaults);
+          setUploadStatus("Ports loaded. Review and deploy.");
+          setDeploymentSummary(null);
+          setBuildId("");
+        };
+
+        const handleBuild = async () => {
+          if (!deploymentId) {
+            setUploadStatus("Inspect the app before building.");
+            return;
+          }
+
+          const payload = {
+            deployment_id: deploymentId,
+            ports,
+          };
+
+          setUploadStatus("Building images and storing artifacts in MongoDB...");
+          const response = await fetch("/api/build", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+
+          const data = await response.json();
+          if (!response.ok) {
+            setUploadStatus(data.detail || "Build failed.");
+            return;
+          }
+
+          setBuildId(data.build_id);
+          setUploadStatus(`Build complete: ${data.build_id}`);
+        };
+
+        const handleDeploy = async () => {
+          if (!buildId) {
+            setUploadStatus("Build the app first.");
+            return;
+          }
+
+          const payload = {
+            build_id: buildId,
+          };
+
+          setUploadStatus("Deploying from MongoDB artifacts...");
+          const response = await fetch("/api/deploy", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
+
+          const data = await response.json();
+          if (!response.ok) {
+            setUploadStatus(data.detail || "Deploy failed.");
+            return;
+          }
+
+          setUploadStatus(`Deployment complete: ${data.deployment_id}`);
+          setDeploymentSummary({
+            main_url: data.main_url || "",
+            orchestrator_api: data.orchestrator_api || "",
+            instances: data.instances || [],
+          });
+        };
+
+        return React.createElement(
+          React.Fragment,
+          null,
+          React.createElement(
+            "section",
+            { className: "card" },
+            React.createElement("h2", null, "Deploy Agents"),
+            React.createElement("p", null, "Upload a zip and map ports."),
+            React.createElement("label", null, "Project zip"),
+            React.createElement("input", {
+              type: "file",
+              accept: ".zip",
+              onChange: (event) => setZipFile(event.target.files[0]),
+            }),
+            React.createElement(
+              "button",
+              { onClick: handleInspect },
+              "Inspect App"
+            ),
+            groups.app.length
+              ? React.createElement(
+                  React.Fragment,
+                  null,
+                  React.createElement("h3", null, "App"),
+                  groups.app.map((item) =>
+                    React.createElement(
+                      React.Fragment,
+                      { key: item.id },
+                      React.createElement("label", null, `${item.label} port`),
+                      React.createElement("input", {
+                        value: ports[item.id] || "",
+                        onChange: (event) => updatePort(item.id, event.target.value),
+                      })
+                    )
+                  )
+                )
+              : null,
+            groups.agents.length
+              ? React.createElement(
+                  React.Fragment,
+                  null,
+                  React.createElement("h3", null, "Agents"),
+                  groups.agents.map((item) =>
+                    React.createElement(
+                      React.Fragment,
+                      { key: item.id },
+                      React.createElement("label", null, `${item.label} port`),
+                      React.createElement("input", {
+                        value: ports[item.id] || "",
+                        onChange: (event) => updatePort(item.id, event.target.value),
+                      })
+                    )
+                  )
+                )
+              : null,
+            groups.tools.length
+              ? React.createElement(
+                  React.Fragment,
+                  null,
+                  React.createElement("h3", null, "Tools"),
+                  groups.tools.map((item) =>
+                    React.createElement(
+                      React.Fragment,
+                      { key: item.id },
+                      React.createElement("label", null, `${item.label} port`),
+                      React.createElement("input", {
+                        value: ports[item.id] || "",
+                        onChange: (event) => updatePort(item.id, event.target.value),
+                      })
+                    )
+                  )
+                )
+              : null,
+            components.length
+              ? React.createElement(
+                  "button",
+                  { onClick: handleBuild },
+                  "Build App"
+                )
+              : null,
+            buildId
+              ? React.createElement(
+                  "button",
+                  { onClick: handleDeploy },
+                  "Deploy Built App"
+                )
+              : null,
+            uploadStatus
+              ? React.createElement("div", { className: "status" }, uploadStatus)
+              : null
+          ),
+          React.createElement(
+            "section",
+            { className: "card" },
+            React.createElement("h2", null, "Deployment Status"),
+            React.createElement(
+              "div",
+              { className: "status" },
+              events.length
+                ? events
+                    .map((event) =>
+                      event.detail
+                        ? `${event.step}: ${event.detail}`
+                        : event.step
+                    )
+                    .join("\n")
+                : "No deployment activity yet."
+            ),
+            React.createElement(
+              "div",
+              { className: "log" },
+              logs.length ? logs.join("\n") : "No logs yet."
+            ),
+            deploymentSummary
+              ? React.createElement(
+                  "div",
+                  { className: "summary" },
+                  React.createElement("div", { className: "summary-row" }, `Main URL: ${deploymentSummary.main_url || "n/a"}`),
+                  React.createElement("div", { className: "summary-row" }, `Orchestrator API: ${deploymentSummary.orchestrator_api || "n/a"}`),
+                  (deploymentSummary.instances || []).map((instance) =>
+                    React.createElement(
+                      "div",
+                      { className: "instance", key: instance.id },
+                      `${instance.label} | service=${instance.service} | status=${instance.status} | url=${instance.url}`
+                    )
+                  )
+                )
+              : null
+          )
+        );
+      }
+
+      const root = ReactDOM.createRoot(document.getElementById("root"));
+      root.render(React.createElement(App));
+    </script>
+  </body>
+</html>

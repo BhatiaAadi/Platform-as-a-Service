@@ -1,0 +1,75 @@
+app:
+  app_id: "inboxpilot"
+  orchestrator_url: "http://orchestrator"
+  entrypoint: "orchestrator"
+  entrypoint_path: "/orchestrate"
+
+# Agent and tool service names (used by Platform for service discovery and
+# Docker naming).  No ports are specified here — all inter-service
+# communication happens exclusively through Kafka.
+agents:
+  classify: "http://classify-agent"
+  fetch: "http://fetch-agent"
+  respond: "http://respond-agent"
+
+tools:
+  calendar: "http://calendar-tool"
+  imap: "http://imap-tool"
+  draft: "http://draft-tool"
+  get_groq_api: "http://get-groq-api"
+
+model:
+  provider: "groq"
+  model_name: "llama-3.3-70b-versatile"
+
+kafka:
+  bootstrap_servers: "kafka:9092"
+  topics:
+    requests: "inboxpilot.requests"   # prefix; actual topic = requests.<service>
+    replies:  "inboxpilot.replies"    # all RPC replies (correlated by msg_id)
+    registry: "inboxpilot.registry"   # service registration broadcasts
+    logs:     "inboxpilot.logs"       # structured log records
+    trace:    "inboxpilot.trace"      # workflow trace events
+
+# components: tells the Platform HOW to run each component.
+components:
+  orchestrator:
+    command: "python -m inboxpilot.services.orchestrator_service"
+    depends_on: ["kafka"]
+    env:
+      KAFKA_STARTUP_RETRIES: "45"
+      KAFKA_RETRY_DELAY_SECONDS: "2"
+
+  classify:
+    command: "python -m inboxpilot.services.agent_service"
+    depends_on: ["kafka", "get_groq_api"]
+    env:
+      AGENT_KIND: "classify"
+
+  fetch:
+    command: "python -m inboxpilot.services.agent_service"
+    depends_on: ["kafka", "get_groq_api"]
+    env:
+      AGENT_KIND: "fetch"
+
+  respond:
+    command: "python -m inboxpilot.services.agent_service"
+    depends_on: ["kafka", "get_groq_api"]
+    env:
+      AGENT_KIND: "respond"
+
+  calendar:
+    command: "python -m inboxpilot.services.calendar_service"
+    depends_on: ["kafka"]
+
+  imap:
+    command: "python -m inboxpilot.services.imap_service"
+    depends_on: ["kafka"]
+
+  draft:
+    command: "python -m inboxpilot.services.draft_service"
+    depends_on: ["kafka"]
+
+  get_groq_api:
+    command: "python -m inboxpilot.services.groq_api_service"
+    depends_on: ["kafka"]

@@ -1,0 +1,298 @@
+from __future__ import annotations
+
+import json
+import os
+import zipfile
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+
+from platform_core.commands import run_cmd, run_compose
+from platform_core.config import DEPLOYMENTS_DIR, LOGS_DIR, UPLOADS_DIR
+from platform_core.inspector import build_components, find_app_root, load_config, validate_ports
+from platform_core.repository import (
+    load_build_artifact,
+    materialize_deploy_compose,
+    restore_images_from_artifact,
+    store_build_artifact,
+)
+from platform_core.runtime import compose_ps, prepare_runtime_files
+from platform_core.state_store import (
+    append_status,
+    clear_current,
+    load_active,
+    load_current,
+    load_status,
+    save_active,
+    save_current,
+)
+
+app = FastAPI(title="InboxPilot Platform")
+
+
+@app.get("/")
+async def index() -> FileResponse:
+    web_root = Path(__file__).resolve().parent / "web" / "index.html"
+    return FileResponse(web_root)
+
+
+@app.post("/api/inspect")
+async def inspect_app(file: UploadFile = File(...)) -> dict[str, Any]:
+    if not file.filename.endswith(".zip"):
+        raise HTTPException(status_code=400, detail="Only .zip files are supported")
+
+    append_status("inspect_started", file.filename)
+
+    deployment_id = os.urandom(4).hex()
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    DEPLOYMENTS_DIR.mkdir(parents=True, exist_ok=True)
+
+    zip_path = UPLOADS_DIR / f"{deployment_id}.zip"
+    content = await file.read()
+    zip_path.write_bytes(content)
+    append_status("zip_saved", zip_path.name)
+
+    extract_dir = DEPLOYMENTS_DIR / deployment_id
+    extract_dir.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(zip_path, "r") as archive:
+        archive.extractall(extract_dir)
+    append_status("zip_extracted", deployment_id)
+
+    app_root = find_app_root(extract_dir)
+    config = load_config(app_root)
+    components, entrypoint_id, entrypoint_path = build_components(config)
+    append_status("config_loaded", app_root.name)
+    metadata = {
+        "deployment_id": deployment_id,
+        "app_root": str(app_root),
+        "config": config,
+        "components": components,
+        "entrypoint_id": entrypoint_id,
+        "entrypoint_path": entrypoint_path,
+    }
+    (extract_dir / "metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+
+    return {
+        "deployment_id": deployment_id,
+        "app_id": config.get("app", {}).get("app_id", "unknown"),
+        "entrypoint": entrypoint_id,
+        "components": components,
+    }
+
+
+@app.post("/api/build")
+async def build(payload: dict[str, Any]) -> dict[str, Any]:
+    deployment_id = payload.get("deployment_id")
+    if not deployment_id:
+        raise HTTPException(status_code=400, detail="deployment_id is required")
+
+    append_status("build_started", deployment_id)
+
+    extract_dir = DEPLOYMENTS_DIR / deployment_id
+    if not extract_dir.exists():
+        raise HTTPException(status_code=404, detail="Deployment not found")
+
+    app_root = find_app_root(extract_dir)
+    config = load_config(app_root)
+    components, entrypoint_id, entrypoint_path = build_components(config)
+    ports = validate_ports(payload.get("ports", {}), components)
+
+    runtime_root, build_compose, deploy_compose, image_tags, specs = prepare_runtime_files(
+        deployment_id,
+        app_root,
+        ports,
+        components,
+        config,
+    )
+
+    build_id = os.urandom(6).hex()
+    project_name = f"inboxpilot_build_{build_id[:8]}"
+    log_file = LOGS_DIR / f"build_{build_id}.log"
+
+    save_current({"phase": "build", "build_id": build_id, "log_file": str(log_file)})
+    append_status("runtime_generated", str(runtime_root))
+    append_status(
+        "build_command",
+        f"docker compose -f {build_compose} --project-name {project_name} build",
+    )
+
+    run_cmd(
+        ["docker", "compose", "-f", str(build_compose), "--project-name", project_name, "build"],
+        cwd=runtime_root,
+        log_file=log_file,
+    )
+    append_status("build_images_complete", build_id)
+
+    store_build_artifact(
+        build_id=build_id,
+        deployment_id=deployment_id,
+        entrypoint_id=entrypoint_id,
+        entrypoint_path=entrypoint_path,
+        components=components,
+        ports=ports,
+        image_tags=image_tags,
+        deploy_compose=deploy_compose.read_text(encoding="utf-8"),
+        log_file=log_file,
+        append_status=append_status,
+    )
+
+    clear_current()
+    append_status("build_complete", build_id)
+
+    return {
+        "build_id": build_id,
+        "deployment_id": deployment_id,
+        "image_count": len(specs),
+    }
+
+
+@app.post("/api/deploy")
+async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
+    artifact = load_build_artifact(
+        build_id=payload.get("build_id"),
+        deployment_id=payload.get("deployment_id"),
+    )
+    build_id = artifact["build_id"]
+    append_status("deploy_started", build_id)
+
+    runtime_root, compose_file = materialize_deploy_compose(build_id, artifact["compose_deploy"])
+    project_name = f"inboxpilot_{build_id[:8]}"
+    log_file = LOGS_DIR / f"deploy_{build_id}.log"
+    save_current({"phase": "deploy", "build_id": build_id, "log_file": str(log_file)})
+
+    active = load_active()
+    if active:
+        previous_root = Path(active["runtime_root"])
+        previous_compose = Path(
+            active.get("compose_file", str(previous_root / "docker-compose.deploy.yml"))
+        )
+        previous_log = Path(active.get("log_file", LOGS_DIR / "previous.log"))
+        append_status("stopping_previous", active["project_name"])
+        run_compose(previous_root, active["project_name"], ["down"], previous_log, previous_compose)
+
+    restore_images_from_artifact(artifact, log_file, append_status)
+
+    append_status("deploy_command", f"docker compose -f {compose_file} --project-name {project_name} up -d")
+    run_compose(runtime_root, project_name, ["up", "-d"], log_file, compose_file)
+
+    components = artifact["components"]
+    ports = artifact["ports"]
+    entrypoint_id = artifact["entrypoint_id"]
+    entrypoint_path = artifact["entrypoint_path"]
+
+    save_active(
+        {
+            "build_id": build_id,
+            "project_name": project_name,
+            "runtime_root": str(runtime_root),
+            "compose_file": str(compose_file),
+            "entrypoint_id": entrypoint_id,
+            "entrypoint_path": entrypoint_path,
+            "entrypoint_port": ports[entrypoint_id],
+            "log_file": str(log_file),
+            "components": components,
+            "ports": ports,
+        }
+    )
+    clear_current()
+
+    state_map = compose_ps(project_name, runtime_root, compose_file)
+    deployed_instances = []
+    for item in components:
+        service_name = item.get("service_name", item["id"])
+        host_port = ports[item["id"]]
+        deployed_instances.append(
+            {
+                "id": item["id"],
+                "label": item["label"],
+                "group": item["group"],
+                "service": service_name,
+                "host_port": host_port,
+                "url": f"http://localhost:{host_port}",
+                "status": state_map.get(service_name, "unknown"),
+            }
+        )
+
+    main_url = f"http://localhost:{ports[entrypoint_id]}"
+    orchestrator_url = f"{main_url}{entrypoint_path}"
+
+    append_status("main_url", main_url)
+    append_status("orchestrator_api", orchestrator_url)
+    append_status("deploy_complete", build_id)
+
+    return {
+        "build_id": build_id,
+        "project_name": project_name,
+        "main_url": main_url,
+        "orchestrator_api": orchestrator_url,
+        "instances": deployed_instances,
+    }
+
+
+@app.get("/api/status")
+async def status() -> dict[str, Any]:
+    active = load_active()
+    payload: dict[str, Any] = {
+        "active": active,
+        "current": load_current(),
+        "events": load_status(),
+    }
+
+    if active:
+        runtime_root = Path(active["runtime_root"])
+        compose_file = Path(
+            active.get("compose_file", str(runtime_root / "docker-compose.deploy.yml"))
+        )
+        project_name = active["project_name"]
+        components = active.get("components", [])
+        ports = active.get("ports", {})
+        state_map = compose_ps(project_name, runtime_root, compose_file)
+        instances = []
+        for item in components:
+            service_name = item.get("service_name", item["id"])
+            host_port = ports.get(item["id"], "")
+            instances.append(
+                {
+                    "id": item["id"],
+                    "label": item["label"],
+                    "group": item["group"],
+                    "service": service_name,
+                    "host_port": host_port,
+                    "url": f"http://localhost:{host_port}" if host_port else "",
+                    "status": state_map.get(service_name, "unknown"),
+                }
+            )
+        payload["instances"] = instances
+        payload["main_url"] = f"http://localhost:{active['entrypoint_port']}"
+        payload["orchestrator_api"] = (
+            f"http://localhost:{active['entrypoint_port']}{active['entrypoint_path']}"
+        )
+
+    return payload
+
+
+@app.get("/api/logs")
+async def logs() -> dict[str, Any]:
+    active = load_active()
+    current = load_current()
+    log_source = active or current
+    if not log_source:
+        return {"lines": []}
+    log_path = Path(log_source.get("log_file", ""))
+    if not log_path.exists():
+        return {"lines": []}
+    lines = log_path.read_text(encoding="utf-8").splitlines()
+    return {"lines": lines[-200:]}
+
+
+def main() -> None:
+    import uvicorn
+
+    port = int(os.getenv("PORT", "8080"))
+    uvicorn.run(app, host="0.0.0.0", port=port)
+
+
+if __name__ == "__main__":
+    main()
