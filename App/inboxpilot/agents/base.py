@@ -9,6 +9,7 @@ import httpx
 
 from inboxpilot.config_loader import load_config, resolve_service_url
 from inboxpilot.models import AgentRequest, AgentResponse
+from a2a.kafka_rpc import KafkaRPC
 
 
 class BaseAgent(ABC):
@@ -17,6 +18,10 @@ class BaseAgent(ABC):
     def __init__(self) -> None:
         self._config = load_config()
         self._api_service_url = self._resolve_api_service_url()
+        self._rpc: KafkaRPC | None = None
+
+    def set_rpc(self, rpc: KafkaRPC) -> None:
+        self._rpc = rpc
 
     def _resolve_api_service_url(self) -> str:
         env_url = os.getenv("GET_GROQ_API_URL")

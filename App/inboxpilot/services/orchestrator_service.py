@@ -8,6 +8,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 
 from a2a.kafka_bus import KafkaBus
+from a2a.kafka_rpc import KafkaRPC
 from inboxpilot.config_loader import load_config
 from inboxpilot.logging_utils import get_logger
 from inboxpilot.models import EmailInput, OrchestratorResponse
@@ -29,14 +30,21 @@ async def lifespan(app: FastAPI):
         max_retries=max_retries,
         retry_delay_seconds=retry_delay,
     )
+    rpc = KafkaRPC(
+        bootstrap_servers=kafka_config["bootstrap_servers"],
+        response_topic="agent.responses",
+        group_id="orchestrator_service"
+    )
     logger.info("Starting orchestrator bus bootstrap=%s topic=%s", kafka_config["bootstrap_servers"], kafka_config["trace_topic"])
     await bus.start()
-    app.state.orchestrator = Orchestrator(bus=bus)
+    await rpc.start()
+    app.state.orchestrator = Orchestrator(rpc=rpc, bus=bus)
     logger.info("Orchestrator startup complete")
     try:
         yield
     finally:
-        logger.info("Stopping orchestrator bus")
+        logger.info("Stopping orchestrator logic/bus")
+        await rpc.stop()
         await bus.stop()
 
 

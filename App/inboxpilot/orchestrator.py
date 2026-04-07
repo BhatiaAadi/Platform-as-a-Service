@@ -3,8 +3,8 @@ from __future__ import annotations
 import uuid
 from typing import Any, TypedDict
 
-from a2a.client import A2AClient
 from a2a.kafka_bus import KafkaBus
+from a2a.kafka_rpc import KafkaRPC
 from a2a.models import TraceEnvelope
 from langgraph.graph import END, START, StateGraph
 
@@ -31,9 +31,9 @@ class Orchestrator:
     — every component stays fully decoupled and independently deployable.
     """
 
-    def __init__(self, bus: KafkaBus | None = None) -> None:
+    def __init__(self, rpc: KafkaRPC, bus: KafkaBus | None = None) -> None:
         self._config = load_config()
-        self._client = A2AClient()
+        self._rpc = rpc
         self._bus = bus
         self._graph = self._build_graph()
 
@@ -53,27 +53,24 @@ class Orchestrator:
     # ------------------------------------------------------------------
 
     async def _classify_node(self, state: OrchestratorGraphState) -> dict[str, Any]:
-        base = resolve_component_url(self._config, "agents", "classify")
         request = AgentRequest(
             trace_id=state["trace_id"], email=state["email"], context={}
         ).model_dump()
-        response = await self._client.post_json(f"{base}/run", request)
+        response = await self._rpc.call("agent.commands", "classify", request)
         await self._emit(state["trace_id"], "classify", response)
         return {"classify_result": response}
 
     async def _fetch_node(self, state: OrchestratorGraphState) -> dict[str, Any]:
-        base = resolve_component_url(self._config, "agents", "fetch")
         request = AgentRequest(
             trace_id=state["trace_id"],
             email=state["email"],
             context={"category": state["classify_result"].get("data", {}).get("category")},
         ).model_dump()
-        response = await self._client.post_json(f"{base}/run", request)
+        response = await self._rpc.call("agent.commands", "fetch", request)
         await self._emit(state["trace_id"], "fetch", response)
         return {"fetch_result": response}
 
     async def _respond_node(self, state: OrchestratorGraphState) -> dict[str, Any]:
-        base = resolve_component_url(self._config, "agents", "respond")
         request = AgentRequest(
             trace_id=state["trace_id"],
             email=state["email"],
@@ -82,7 +79,7 @@ class Orchestrator:
                 "thread": state["fetch_result"].get("data", {}).get("thread"),
             },
         ).model_dump()
-        response = await self._client.post_json(f"{base}/run", request)
+        response = await self._rpc.call("agent.commands", "respond", request)
         await self._emit(state["trace_id"], "respond", response)
         return {"respond_result": response}
 
