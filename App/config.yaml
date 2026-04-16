@@ -26,8 +26,8 @@ kafka:
   request_timeout_ms: 30000
 
 # components: tells the platform HOW to run each component.
-# The platform injects CONFIG_PATH and PORT automatically.
-# The platform also injects shared peer port env vars and Kafka host env vars.
+# The platform injects CONFIG_PATH for all components.
+# The platform injects PORT only for HTTP entrypoint components.
 # Put business/runtime secrets explicitly under each component env block.
 # depends_on lists other component ids this service must wait for.
 components:

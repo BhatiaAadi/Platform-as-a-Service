@@ -166,7 +166,7 @@
   <body>
     <header>
       <h1>Agentic App Platform</h1>
-      <p>Upload app zip, build artifacts to MongoDB, then deploy from repository. Ports are auto-assigned.</p>
+      <p>Upload app zip, build artifacts to MongoDB, then deploy from repository. Only the HTTP entrypoint uses a host port.</p>
     </header>
 
     <div id="root" class="grid"></div>
@@ -292,7 +292,7 @@
 
           setBuildId(data.build_id);
           setSelectedBuildId(data.build_id);
-          setUploadStatus(`Build complete: ${data.build_id} (ports auto-assigned)`);
+          setUploadStatus(`Build complete: ${data.build_id}`);
         };
 
         const handleDeploy = async () => {

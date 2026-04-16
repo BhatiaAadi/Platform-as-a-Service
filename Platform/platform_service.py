@@ -26,7 +26,12 @@ from platform_core.repository import (
     restore_images_from_artifact,
     store_build_artifact,
 )
-from platform_core.runtime import compose_logs, compose_ps, compose_ps_replica_counts, prepare_runtime_files
+from platform_core.runtime import (
+    compose_logs,
+    compose_ps,
+    compose_ps_replica_counts,
+    prepare_runtime_files,
+)
 from platform_core.state_store import (
     append_status,
     clear_current,
