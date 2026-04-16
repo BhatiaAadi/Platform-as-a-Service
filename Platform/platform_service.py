@@ -5,8 +5,11 @@ import os
 import zipfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
+import httpx
 from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import Request, Response
 from fastapi.responses import FileResponse
 
 from platform_core.commands import run_cmd, run_compose
@@ -19,6 +22,7 @@ from platform_core.inspector import (
     validate_ports,
     validate_required_host_env,
 )
+from platform_core.lifecycle import MasterLifecycleManager, RequestDispatcher
 from platform_core.repository import (
     load_build_artifact,
     list_build_artifacts,
@@ -43,12 +47,18 @@ from platform_core.state_store import (
 )
 
 app = FastAPI(title="Agentic App Platform")
+app.state.dispatcher = RequestDispatcher()
 
 
 def _safe_project_token(value: str) -> str:
     cleaned = "".join(ch if ch.isalnum() else "-" for ch in value.lower())
     compact = "-".join(part for part in cleaned.split("-") if part)
     return compact or "app"
+
+
+def _platform_base_url() -> str:
+    port = int(os.getenv("PORT", "8080"))
+    return f"http://localhost:{port}"
 
 
 @app.get("/")
@@ -205,8 +215,27 @@ async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
 
     restore_images_from_artifact(artifact, log_file, append_status)
 
-    append_status("deploy_command", f"docker compose -f {compose_file} --project-name {project_name} up -d")
-    run_compose(runtime_root, project_name, ["up", "-d"], log_file, compose_file)
+    lifecycle = MasterLifecycleManager(append_status=append_status)
+    machine_count_raw = payload.get("machine_count", 1)
+    try:
+        machine_count = int(machine_count_raw)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="machine_count must be an integer") from exc
+    if machine_count < 1:
+        raise HTTPException(status_code=400, detail="machine_count must be >= 1")
+
+    append_status(
+        "master_system_start",
+        f"project={project_name} machine_count={machine_count}",
+    )
+    lifecycle_result = lifecycle.bootstrap(
+        artifact=artifact,
+        runtime_root=runtime_root,
+        project_name=project_name,
+        compose_file=compose_file,
+        log_file=log_file,
+        machine_count=machine_count,
+    )
 
     components = artifact["components"]
     ports = artifact["ports"]
@@ -216,6 +245,14 @@ async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
     if not entrypoint_port:
         raise HTTPException(status_code=400, detail="Entrypoint must expose HTTP with a host port")
 
+    normalized_entrypoint_path = str(entrypoint_path)
+    if not normalized_entrypoint_path.startswith("/"):
+        normalized_entrypoint_path = f"/{normalized_entrypoint_path}"
+
+    backends = [f"http://localhost:{entrypoint_port}"]
+    dispatcher_root = f"{_platform_base_url()}/api/dispatch"
+    dispatcher_entrypoint = f"{dispatcher_root}{normalized_entrypoint_path}"
+
     save_active(
         {
             "build_id": build_id,
@@ -224,8 +261,16 @@ async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
             "runtime_root": str(runtime_root),
             "compose_file": str(compose_file),
             "entrypoint_id": entrypoint_id,
-            "entrypoint_path": entrypoint_path,
+            "entrypoint_path": normalized_entrypoint_path,
             "entrypoint_port": entrypoint_port,
+            "machine_assignments": lifecycle_result.get("machine_assignments", []),
+            "app_lifecycle": lifecycle_result.get("app_state", {}),
+            "dispatcher": {
+                "strategy": "round_robin",
+                "backends": backends,
+                "root": dispatcher_root,
+                "entrypoint": dispatcher_entrypoint,
+            },
             "log_file": str(log_file),
             "components": components,
             "ports": ports,
@@ -255,8 +300,8 @@ async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
             }
         )
 
-    main_url = f"http://localhost:{entrypoint_port}"
-    orchestrator_url = f"{main_url}{entrypoint_path}"
+    main_url = dispatcher_root
+    orchestrator_url = dispatcher_entrypoint
 
     append_status("main_url", main_url)
     append_status("orchestrator_api", orchestrator_url)
@@ -268,6 +313,7 @@ async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
         "project_name": project_name,
         "main_url": main_url,
         "orchestrator_api": orchestrator_url,
+        "machine_assignments": lifecycle_result.get("machine_assignments", []),
         "instances": deployed_instances,
     }
 
@@ -311,10 +357,14 @@ async def status() -> dict[str, Any]:
                 }
             )
         payload["instances"] = instances
-        payload["main_url"] = f"http://localhost:{active['entrypoint_port']}"
+        dispatcher = active.get("dispatcher", {}) if isinstance(active, dict) else {}
+        payload["main_url"] = dispatcher.get("root") or f"http://localhost:{active['entrypoint_port']}"
         payload["orchestrator_api"] = (
-            f"http://localhost:{active['entrypoint_port']}{active['entrypoint_path']}"
+            dispatcher.get("entrypoint")
+            or f"http://localhost:{active['entrypoint_port']}{active['entrypoint_path']}"
         )
+        payload["machine_assignments"] = active.get("machine_assignments", [])
+        payload["app_lifecycle"] = active.get("app_lifecycle", {})
 
     return payload
 
@@ -338,6 +388,79 @@ async def logs() -> dict[str, Any]:
         lines.extend(runtime_lines)
 
     return {"lines": lines[-300:]}
+
+
+@app.api_route(
+    "/api/dispatch",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
+)
+@app.api_route(
+    "/api/dispatch/{target_path:path}",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
+)
+async def dispatch(request: Request, target_path: str = "") -> Response:
+    active = load_active()
+    if not active:
+        raise HTTPException(status_code=400, detail="No active deployment")
+
+    dispatcher_cfg = active.get("dispatcher", {})
+    backends = dispatcher_cfg.get("backends", [])
+    if not isinstance(backends, list) or not backends:
+        backends = [f"http://localhost:{active['entrypoint_port']}"]
+
+    deployment_key = str(active.get("build_id", active.get("project_name", "active")))
+    backend = app.state.dispatcher.pick_backend(deployment_key, [str(item) for item in backends])
+
+    target = target_path.lstrip("/")
+    if not target:
+        entrypoint = str(active.get("entrypoint_path", "/")).lstrip("/")
+        target = entrypoint
+    url = f"{backend.rstrip('/')}/{target}"
+    if request.query_params:
+        url = f"{url}?{urlencode(list(request.query_params.multi_items()))}"
+
+    body = await request.body()
+    excluded_headers = {
+        "host",
+        "content-length",
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailers",
+        "transfer-encoding",
+        "upgrade",
+    }
+    outbound_headers = {
+        key: value
+        for key, value in request.headers.items()
+        if key.lower() not in excluded_headers
+    }
+
+    timeout = httpx.Timeout(60.0)
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            upstream = await client.request(
+                method=request.method,
+                url=url,
+                content=body,
+                headers=outbound_headers,
+            )
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"Dispatcher upstream error: {exc}") from exc
+
+    response_headers = {
+        key: value
+        for key, value in upstream.headers.items()
+        if key.lower() not in excluded_headers
+    }
+    return Response(
+        content=upstream.content,
+        status_code=upstream.status_code,
+        headers=response_headers,
+        media_type=upstream.headers.get("content-type"),
+    )
 
 
 @app.get("/api/deployments")
