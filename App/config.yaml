@@ -1,33 +1,34 @@
 app:
   app_id: "inboxpilot"
-  orchestrator_url: "http://orchestrator"
+  orchestrator_url: "orchestrator"
   entrypoint: "orchestrator"
   entrypoint_path: "/orchestrate"
 
 agents:
-  classify: "http://classify-agent"
-  fetch: "http://fetch-agent"
-  respond: "http://respond-agent"
+  classify: "classify-agent"
+  fetch: "fetch-agent"
+  respond: "respond-agent"
 
 tools:
-  calendar: "http://calendar-tool"
-  imap: "http://imap-tool"
-  draft: "http://draft-tool"
-  get_groq_api: "http://get-groq-api"
+  calendar: "calendar-tool"
+  imap: "imap-tool"
+  draft: "draft-tool"
 
 model:
   provider: "groq"
   model_name: "llama-3.3-70b-versatile"
 
-secrets:
-  groq_api_service_url: "http://get-groq-api/run"
-
 kafka:
   bootstrap_servers: "kafka:9092"
+  request_topic: "inboxpilot-rpc-requests"
+  response_topic: "inboxpilot-rpc-responses"
   trace_topic: "inboxpilot-trace"
+  request_timeout_ms: 30000
 
 # components: tells the platform HOW to run each component.
 # The platform injects CONFIG_PATH and PORT automatically.
+# The platform also injects shared peer port env vars and Kafka host env vars.
+# Put business/runtime secrets explicitly under each component env block.
 # depends_on lists other component ids this service must wait for.
 components:
   orchestrator:
@@ -41,11 +42,13 @@ components:
     command: "python -m inboxpilot.services.agent_service"
     env:
       AGENT_KIND: "classify"
+      GROQ_API_KEY: "${GROQ_API_KEY}"
 
   fetch:
     command: "python -m inboxpilot.services.agent_service"
     env:
       AGENT_KIND: "fetch"
+      GROQ_API_KEY: "${GROQ_API_KEY}"
 
   respond:
     command: "python -m inboxpilot.services.agent_service"
@@ -60,6 +63,5 @@ components:
 
   draft:
     command: "python -m inboxpilot.services.draft_service"
-
-  get_groq_api:
-    command: "python -m inboxpilot.services.groq_api_service"
+    env:
+      GROQ_API_KEY: "${GROQ_API_KEY}"

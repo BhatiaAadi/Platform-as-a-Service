@@ -11,7 +11,14 @@ from fastapi.responses import FileResponse
 
 from platform_core.commands import run_cmd, run_compose
 from platform_core.config import DEPLOYMENTS_DIR, LOGS_DIR, UPLOADS_DIR
-from platform_core.inspector import build_components, find_app_root, load_config, validate_ports
+from platform_core.inspector import (
+    build_components,
+    collect_required_host_env,
+    find_app_root,
+    load_config,
+    validate_ports,
+    validate_required_host_env,
+)
 from platform_core.repository import (
     load_build_artifact,
     materialize_deploy_compose,
@@ -63,6 +70,7 @@ async def inspect_app(file: UploadFile = File(...)) -> dict[str, Any]:
     app_root = find_app_root(extract_dir)
     config = load_config(app_root)
     components, entrypoint_id, entrypoint_path = build_components(config)
+    required_host_env = collect_required_host_env(config)
     append_status("config_loaded", app_root.name)
     metadata = {
         "deployment_id": deployment_id,
@@ -79,6 +87,7 @@ async def inspect_app(file: UploadFile = File(...)) -> dict[str, Any]:
         "app_id": config.get("app", {}).get("app_id", "unknown"),
         "entrypoint": entrypoint_id,
         "components": components,
+        "required_host_env": required_host_env,
     }
 
 
@@ -96,8 +105,12 @@ async def build(payload: dict[str, Any]) -> dict[str, Any]:
 
     app_root = find_app_root(extract_dir)
     config = load_config(app_root)
+    validate_required_host_env(config)
     components, entrypoint_id, entrypoint_path = build_components(config)
-    ports = validate_ports(payload.get("ports", {}), components)
+    requested_ports = payload.get("ports", {})
+    if not isinstance(requested_ports, dict):
+        raise HTTPException(status_code=400, detail="ports must be an object when provided")
+    ports = validate_ports(requested_ports, components)
 
     runtime_root, build_compose, deploy_compose, image_tags, specs = prepare_runtime_files(
         deployment_id,
@@ -145,6 +158,7 @@ async def build(payload: dict[str, Any]) -> dict[str, Any]:
         "build_id": build_id,
         "deployment_id": deployment_id,
         "image_count": len(specs),
+        "ports": ports,
     }
 
 

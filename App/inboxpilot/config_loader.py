@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import urlparse
 
 import yaml
 
@@ -35,11 +35,6 @@ def _validate_dynamic_config(data: dict[str, Any]) -> None:
                     f"{section}.{name} must not contain a hardcoded port; use host-only URL"
                 )
 
-    secrets_cfg = data.get("secrets", {})
-    groq_url = secrets_cfg.get("groq_api_service_url") if isinstance(secrets_cfg, dict) else None
-    if isinstance(groq_url, str) and _has_explicit_port(groq_url):
-        raise ValueError("secrets.groq_api_service_url must not contain a hardcoded port")
-
 
 def load_config(path: str | None = None) -> dict[str, Any]:
     config_path = Path(path or os.getenv("CONFIG_PATH", "config.yaml"))
@@ -51,17 +46,3 @@ def load_config(path: str | None = None) -> dict[str, Any]:
         raise ValueError("config.yaml must parse to a YAML mapping")
     _validate_dynamic_config(data)
     return data
-
-
-def resolve_service_url(base_url: str, default_port: int) -> str:
-    parsed = urlparse(base_url)
-    if parsed.port is not None:
-        return base_url.rstrip("/")
-
-    netloc = parsed.netloc
-    if not netloc:
-        netloc = parsed.path
-        parsed = parsed._replace(path="")
-
-    netloc = f"{netloc}:{default_port}"
-    return urlunparse(parsed._replace(netloc=netloc)).rstrip("/")

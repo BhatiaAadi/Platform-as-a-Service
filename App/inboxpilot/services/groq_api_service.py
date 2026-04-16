@@ -13,17 +13,21 @@ logger = get_logger("services.get_groq_api")
 
 @app.get("/health")
 async def health() -> dict[str, str]:
-    return {"status": "ok", "service": "get-groq-api"}
+    return {
+        "status": "deprecated",
+        "service": "get-groq-api",
+        "detail": "Use GROQ_API_KEY environment variable directly.",
+    }
 
 
 @app.get("/run")
 async def run() -> dict[str, str]:
-    logger.info("Secret service request received")
-    api_key = "GROQ_API_KEY_PLACEHOLDER"
+    logger.warning("Deprecated secret endpoint called")
+    api_key = os.getenv("GROQ_API_KEY", "")
     if not api_key:
-        logger.error("Secret service missing GROQ_API_KEY")
+        logger.error("Deprecated secret service missing GROQ_API_KEY")
         raise HTTPException(status_code=500, detail="GROQ_API_KEY is not set")
-    logger.info("Secret service returned api key metadata")
+    logger.info("Deprecated secret service returned api key metadata")
     return {"api_key": api_key}
 
 

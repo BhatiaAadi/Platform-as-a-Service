@@ -166,7 +166,7 @@
   <body>
     <header>
       <h1>InboxPilot Platform</h1>
-      <p>Upload app zip, assign ports, build artifacts to MongoDB, then deploy from repository.</p>
+      <p>Upload app zip, build artifacts to MongoDB, then deploy from repository. Ports are auto-assigned.</p>
     </header>
 
     <div id="root" class="grid"></div>
@@ -182,15 +182,11 @@
         const [buildId, setBuildId] = useState("");
         const [components, setComponents] = useState([]);
         const [groups, setGroups] = useState({ app: [], agents: [], tools: [] });
-        const [ports, setPorts] = useState({});
+        const [requiredHostEnv, setRequiredHostEnv] = useState({});
         const [uploadStatus, setUploadStatus] = useState("");
         const [events, setEvents] = useState([]);
         const [logs, setLogs] = useState([]);
         const [deploymentSummary, setDeploymentSummary] = useState(null);
-
-        const updatePort = (key, value) => {
-          setPorts({ ...ports, [key]: value });
-        };
 
         useEffect(() => {
           const interval = setInterval(async () => {
@@ -242,6 +238,7 @@
 
           setDeploymentId(data.deployment_id);
           const items = data.components || [];
+          setRequiredHostEnv(data.required_host_env || {});
           setComponents(items);
           const grouped = { app: [], agents: [], tools: [] };
           items.forEach((item) => {
@@ -252,12 +249,7 @@
             grouped[group].push(item);
           });
           setGroups(grouped);
-          const defaults = {};
-          items.forEach((item) => {
-            defaults[item.id] = String(item.default_port || "");
-          });
-          setPorts(defaults);
-          setUploadStatus("Ports loaded. Review and deploy.");
+          setUploadStatus("Inspect complete. Build when ready.");
           setDeploymentSummary(null);
           setBuildId("");
         };
@@ -270,7 +262,6 @@
 
           const payload = {
             deployment_id: deploymentId,
-            ports,
           };
 
           setUploadStatus("Building images and storing artifacts in MongoDB...");
@@ -287,7 +278,7 @@
           }
 
           setBuildId(data.build_id);
-          setUploadStatus(`Build complete: ${data.build_id}`);
+          setUploadStatus(`Build complete: ${data.build_id} (ports auto-assigned)`);
         };
 
         const handleDeploy = async () => {
@@ -313,7 +304,7 @@
             return;
           }
 
-          setUploadStatus(`Deployment complete: ${data.deployment_id}`);
+          setUploadStatus(`Deployment complete: ${data.project_name || data.build_id || "ok"}`);
           setDeploymentSummary({
             main_url: data.main_url || "",
             orchestrator_api: data.orchestrator_api || "",
@@ -328,7 +319,7 @@
             "section",
             { className: "card" },
             React.createElement("h2", null, "Deploy Agents"),
-            React.createElement("p", null, "Upload a zip and map ports."),
+            React.createElement("p", null, "Upload a zip, inspect, build, and deploy."),
             React.createElement("label", null, "Project zip"),
             React.createElement("input", {
               type: "file",
@@ -347,13 +338,9 @@
                   React.createElement("h3", null, "App"),
                   groups.app.map((item) =>
                     React.createElement(
-                      React.Fragment,
-                      { key: item.id },
-                      React.createElement("label", null, `${item.label} port`),
-                      React.createElement("input", {
-                        value: ports[item.id] || "",
-                        onChange: (event) => updatePort(item.id, event.target.value),
-                      })
+                      "div",
+                      { className: "summary-row", key: item.id },
+                      `${item.label} (${item.service_name})`
                     )
                   )
                 )
@@ -365,13 +352,9 @@
                   React.createElement("h3", null, "Agents"),
                   groups.agents.map((item) =>
                     React.createElement(
-                      React.Fragment,
-                      { key: item.id },
-                      React.createElement("label", null, `${item.label} port`),
-                      React.createElement("input", {
-                        value: ports[item.id] || "",
-                        onChange: (event) => updatePort(item.id, event.target.value),
-                      })
+                      "div",
+                      { className: "summary-row", key: item.id },
+                      `${item.label} (${item.service_name})`
                     )
                   )
                 )
@@ -383,13 +366,23 @@
                   React.createElement("h3", null, "Tools"),
                   groups.tools.map((item) =>
                     React.createElement(
-                      React.Fragment,
-                      { key: item.id },
-                      React.createElement("label", null, `${item.label} port`),
-                      React.createElement("input", {
-                        value: ports[item.id] || "",
-                        onChange: (event) => updatePort(item.id, event.target.value),
-                      })
+                      "div",
+                      { className: "summary-row", key: item.id },
+                      `${item.label} (${item.service_name})`
+                    )
+                  )
+                )
+              : null,
+            Object.keys(requiredHostEnv).length
+              ? React.createElement(
+                  React.Fragment,
+                  null,
+                  React.createElement("h3", null, "Required Host Env"),
+                  Object.entries(requiredHostEnv).map(([componentId, names]) =>
+                    React.createElement(
+                      "div",
+                      { className: "summary-row", key: componentId },
+                      `${componentId}: ${(names || []).join(", ")}`
                     )
                   )
                 )

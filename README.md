@@ -97,7 +97,7 @@ The App is an email-response automation workflow that:
 3. Generates a reply draft that includes an available calendar slot.
 4. Returns the final response and a trace of workflow steps.
 
-The App is intentionally split into independently runnable services (orchestrator, agents, tools, secret service).
+The App is intentionally split into independently runnable services (orchestrator, agents, tools).
 
 ## App Architecture
 
@@ -105,8 +105,8 @@ The App is intentionally split into independently runnable services (orchestrato
 
 - `App/inboxpilot/orchestrator.py` builds a LangGraph state machine:
 	- `run_classify` -> `run_fetch` -> `run_respond`
-- Each node makes HTTP calls to remote components via A2A client.
-- Workflow events can be emitted to Kafka trace topic.
+- Each node calls a shared platform Kafka interface library (`call_agent`, `call_tool`).
+- Workflow events are emitted to a Kafka trace topic.
 
 - `App/inboxpilot/services/orchestrator_service.py` exposes:
 	- `POST /orchestrate`
@@ -123,7 +123,7 @@ The App is intentionally split into independently runnable services (orchestrato
 
 ### 3) Tool Layer
 
-Dedicated FastAPI services expose `POST /run` per tool:
+Dedicated tool services run as Kafka workers and process tool RPC calls:
 
 - `calendar_service.py` -> `CalendarTool` (available slots)
 - `imap_service.py` -> `ImapTool` (thread summary)
@@ -132,15 +132,13 @@ Dedicated FastAPI services expose `POST /run` per tool:
 ### 4) Model Provider Layer
 
 - `App/inboxpilot/model_providers/simple_llm.py` wraps Groq chat model usage.
-- API key resolution order:
-	- `GROQ_API_KEY` env var, or
-	- key fetched from configured secret service URL.
+- API key resolution uses `GROQ_API_KEY` from environment.
 
 ### 5) Configuration Contract
 
 - `App/config.yaml` defines:
 	- app identity and entrypoint
-	- agent/tool base URLs (host-only)
+	- logical agent/tool service names
 	- Kafka config
 	- component runtime commands
 	- per-component env and dependencies
@@ -157,8 +155,8 @@ This file is the handshake contract between App and Platform.
 1. Operator deploys App through Platform UI.
 2. Platform runs all App components as separate container services.
 3. App orchestrator receives email input from App UI.
-4. Orchestrator calls agents via HTTP (A2A-style).
-5. Agents call tools via HTTP.
+4. Orchestrator calls agents via platform Kafka interface.
+5. Agents call tools via platform Kafka interface.
 6. Respond agent generates final draft and enforces slot inclusion rule.
 7. Orchestrator returns final response + trace.
 
@@ -189,5 +187,5 @@ Deploy flow:
 ## Notes
 
 - The Platform is generic and should not contain app-specific business logic.
-- The App is deployable as a set of decoupled HTTP services.
+- The App uses Kafka for all internal service-to-service communication.
 - Current tool implementations are demo stubs and can be replaced with real integrations.

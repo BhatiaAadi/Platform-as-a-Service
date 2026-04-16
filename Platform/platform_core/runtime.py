@@ -101,9 +101,12 @@ def render_compose(
             lines.append(f"      {key}: \"{value}\"")
         lines.append("    ports:")
         lines.append(f"      - \"{spec['port']}:{spec['port']}\"")
-        if spec.get("depends_on"):
+        dependencies = list(spec.get("depends_on", []))
+        if kafka_config and "kafka" not in dependencies:
+            dependencies.append("kafka")
+        if dependencies:
             lines.append("    depends_on:")
-            for dep in spec["depends_on"]:
+            for dep in dependencies:
                 lines.append(f"      - {dep}")
         lines.append("")
 

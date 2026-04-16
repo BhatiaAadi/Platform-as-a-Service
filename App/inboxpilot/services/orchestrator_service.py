@@ -7,11 +7,11 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 
-from a2a.kafka_bus import KafkaBus
 from inboxpilot.config_loader import load_config
 from inboxpilot.logging_utils import get_logger
 from inboxpilot.models import EmailInput, OrchestratorResponse
 from inboxpilot.orchestrator import Orchestrator
+from inboxpilot.platform_kafka import KafkaInterfaceClient, load_kafka_interface_config
 
 
 config = load_config()
@@ -20,24 +20,21 @@ logger = get_logger("services.orchestrator")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    kafka_config = config.get("kafka")
-    max_retries = int(os.getenv("KAFKA_STARTUP_RETRIES", "30"))
-    retry_delay = float(os.getenv("KAFKA_RETRY_DELAY_SECONDS", "2.0"))
-    bus = KafkaBus(
-        bootstrap_servers=kafka_config["bootstrap_servers"],
-        topic=kafka_config["trace_topic"],
-        max_retries=max_retries,
-        retry_delay_seconds=retry_delay,
+    settings = load_kafka_interface_config(config)
+    platform_client = KafkaInterfaceClient(settings=settings)
+    logger.info(
+        "Starting orchestrator kafka client bootstrap=%s",
+        settings.bootstrap_servers,
     )
-    logger.info("Starting orchestrator bus bootstrap=%s topic=%s", kafka_config["bootstrap_servers"], kafka_config["trace_topic"])
-    await bus.start()
-    app.state.orchestrator = Orchestrator(bus=bus)
+    await platform_client.start()
+    app.state.orchestrator = Orchestrator(platform_client=platform_client)
+    app.state.platform_client = platform_client
     logger.info("Orchestrator startup complete")
     try:
         yield
     finally:
-        logger.info("Stopping orchestrator bus")
-        await bus.stop()
+        logger.info("Stopping orchestrator kafka client")
+        await app.state.platform_client.stop()
 
 
 app = FastAPI(title="InboxPilot Orchestrator", lifespan=lifespan)

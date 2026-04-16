@@ -1,11 +1,17 @@
 from __future__ import annotations
 
+import os
+import socket
+import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 import yaml
 from fastapi import HTTPException
+
+
+ENV_REF_PATTERN = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)\}")
 
 
 def _has_explicit_port(url: str) -> bool:
@@ -44,12 +50,24 @@ def _validate_dynamic_config(config: dict[str, Any]) -> None:
                     ),
                 )
 
-    secrets_cfg = config.get("secrets", {})
-    groq_url = secrets_cfg.get("groq_api_service_url") if isinstance(secrets_cfg, dict) else None
-    if isinstance(groq_url, str) and _has_explicit_port(groq_url):
+    kafka_cfg = config.get("kafka")
+    if not isinstance(kafka_cfg, dict):
         raise HTTPException(
             status_code=400,
-            detail="secrets.groq_api_service_url must not contain a hardcoded port",
+            detail="Config must include a 'kafka' section for Kafka-based communication",
+        )
+    required = ("bootstrap_servers", "request_topic", "response_topic", "trace_topic")
+    for key in required:
+        value = kafka_cfg.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise HTTPException(status_code=400, detail=f"kafka.{key} is required")
+
+    bootstrap = str(kafka_cfg.get("bootstrap_servers", "")).strip()
+    host = bootstrap.rsplit(":", 1)[0] if ":" in bootstrap else bootstrap
+    if host in {"localhost", "127.0.0.1"}:
+        raise HTTPException(
+            status_code=400,
+            detail="kafka.bootstrap_servers must use the kafka service host (example: kafka:9092), not localhost",
         )
 
 
@@ -159,12 +177,87 @@ def build_components(config: dict[str, Any]) -> tuple[list[dict[str, Any]], str,
 
 
 def validate_ports(ports: dict[str, Any], components: list[dict[str, Any]]) -> dict[str, str]:
-    """Fill in missing ports from platform-generated defaults."""
+    """Resolve host ports, auto-assigning free ports when not explicitly provided."""
+
     result: dict[str, str] = {}
+    reserved: set[int] = set()
+
+    def is_port_free(port: int) -> bool:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            return sock.connect_ex(("127.0.0.1", port)) != 0
+
+    def allocate_free_port(start: int) -> int:
+        candidate = max(start, 1024)
+        while candidate <= 65535:
+            if candidate not in reserved and is_port_free(candidate):
+                reserved.add(candidate)
+                return candidate
+            candidate += 1
+        raise HTTPException(status_code=400, detail="Unable to auto-assign free host ports")
+
     for item in components:
         cid = item["id"]
         if cid in ports:
-            result[cid] = str(ports[cid])
-        else:
-            result[cid] = str(item["default_port"])
+            try:
+                chosen = int(str(ports[cid]))
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=f"Invalid port for {cid}") from exc
+            if chosen < 1 or chosen > 65535:
+                raise HTTPException(status_code=400, detail=f"Port out of range for {cid}")
+            if chosen in reserved:
+                raise HTTPException(status_code=400, detail=f"Duplicate requested port for {cid}")
+            if not is_port_free(chosen):
+                raise HTTPException(status_code=400, detail=f"Requested port is in use for {cid}")
+            reserved.add(chosen)
+            result[cid] = str(chosen)
+            continue
+
+        default_port = int(item["default_port"])
+        allocated = allocate_free_port(default_port)
+        result[cid] = str(allocated)
     return result
+
+
+def collect_required_host_env(config: dict[str, Any]) -> dict[str, list[str]]:
+    """Collect host env var references from component env values like ${GROQ_API_KEY}."""
+    requirements: dict[str, list[str]] = {}
+    components_cfg = config.get("components", {})
+    if not isinstance(components_cfg, dict):
+        return requirements
+
+    for component_id, spec in components_cfg.items():
+        if not isinstance(spec, dict):
+            continue
+        env_map = spec.get("env", {})
+        if not isinstance(env_map, dict):
+            continue
+
+        names: set[str] = set()
+        for value in env_map.values():
+            if not isinstance(value, str):
+                continue
+            for match in ENV_REF_PATTERN.findall(value):
+                names.add(match)
+        if names:
+            requirements[str(component_id)] = sorted(names)
+
+    return requirements
+
+
+def validate_required_host_env(config: dict[str, Any]) -> None:
+    requirements = collect_required_host_env(config)
+    missing: list[str] = []
+    for component_id, names in requirements.items():
+        for env_name in names:
+            if not os.getenv(env_name):
+                missing.append(f"{component_id}:{env_name}")
+
+    if missing:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Missing required host environment variables referenced in config.yaml: "
+                + ", ".join(missing)
+            ),
+        )

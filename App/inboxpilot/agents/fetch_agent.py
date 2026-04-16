@@ -6,10 +6,8 @@ from typing import Any
 from langchain_core.tools import tool
 from langgraph.prebuilt import create_react_agent
 
-from a2a.client import A2AClient
 from inboxpilot.agents.base import BaseAgent
 from inboxpilot.models import AgentRequest, AgentResponse, ToolRequest
-from inboxpilot.service_registry import resolve_component_url
 
 
 class FetchAgent(BaseAgent):
@@ -17,18 +15,16 @@ class FetchAgent(BaseAgent):
 
     def __init__(self) -> None:
         super().__init__()
-        self._client = A2AClient()
         model = self._build_model()
 
         @tool("imap")
         async def imap(subject: str) -> str:
             """Fetch prior-thread context for an email subject."""
-            tool_base = resolve_component_url(self._config, "tools", "imap")
             tool_payload = ToolRequest(
                 trace_id="graph",
                 payload={"subject": subject},
             ).model_dump()
-            tool_response = await self._client.post_json(f"{tool_base}/run", tool_payload)
+            tool_response = await self._platform.call_tool("imap", "graph", tool_payload)
             return json.dumps(tool_response.get("result", {}))
 
         self._graph = create_react_agent(

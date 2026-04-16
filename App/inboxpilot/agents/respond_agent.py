@@ -3,11 +3,9 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from a2a.client import A2AClient
 from inboxpilot.agents.base import BaseAgent
 from inboxpilot.logging_utils import get_logger
 from inboxpilot.models import AgentRequest, AgentResponse, ToolRequest
-from inboxpilot.service_registry import resolve_component_url
 
 
 class RespondAgent(BaseAgent):
@@ -25,18 +23,15 @@ class RespondAgent(BaseAgent):
 
     def __init__(self) -> None:
         super().__init__()
-        self._client = A2AClient()
  
     async def _run_calendar(self, trace_id: str) -> dict[str, Any]:
-        tool_base = resolve_component_url(self._config, "tools", "calendar")
         tool_payload = ToolRequest(trace_id=trace_id, payload={}).model_dump()
-        tool_response = await self._client.post_json(f"{tool_base}/run", tool_payload)
+        tool_response = await self._platform.call_tool("calendar", trace_id, tool_payload)
         return tool_response.get("result", {})
 
     async def _run_draft(self, trace_id: str, prompt: str) -> dict[str, Any]:
-        tool_base = resolve_component_url(self._config, "tools", "draft")
         tool_payload = ToolRequest(trace_id=trace_id, payload={"prompt": prompt}).model_dump()
-        tool_response = await self._client.post_json(f"{tool_base}/run", tool_payload)
+        tool_response = await self._platform.call_tool("draft", trace_id, tool_payload)
         return tool_response.get("result", {})
 
     def _compose_draft_prompt(self, request: AgentRequest, slots: list[str]) -> str:
