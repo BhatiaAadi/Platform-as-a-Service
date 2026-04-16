@@ -21,11 +21,12 @@ from platform_core.inspector import (
 )
 from platform_core.repository import (
     load_build_artifact,
+    list_build_artifacts,
     materialize_deploy_compose,
     restore_images_from_artifact,
     store_build_artifact,
 )
-from platform_core.runtime import compose_logs, compose_ps, prepare_runtime_files
+from platform_core.runtime import compose_logs, compose_ps, compose_ps_replica_counts, prepare_runtime_files
 from platform_core.state_store import (
     append_status,
     clear_current,
@@ -228,11 +229,13 @@ async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
     clear_current()
 
     state_map = compose_ps(project_name, runtime_root, compose_file)
+    replica_map = compose_ps_replica_counts(project_name, runtime_root, compose_file)
     deployed_instances = []
     for item in components:
         service_name = item.get("service_name", item["id"])
         host_port = ports.get(item["id"], "")
         expose_http = bool(item.get("expose_http"))
+        replica_info = replica_map.get(service_name, {"running": 0, "total": 0, "states": []})
         deployed_instances.append(
             {
                 "id": item["id"],
@@ -242,6 +245,8 @@ async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
                 "host_port": host_port,
                 "url": f"http://localhost:{host_port}" if expose_http and host_port else "",
                 "status": state_map.get(service_name, "unknown"),
+                "replicas": int(replica_info.get("total", 0)),
+                "running_replicas": int(replica_info.get("running", 0)),
             }
         )
 
@@ -280,11 +285,13 @@ async def status() -> dict[str, Any]:
         components = active.get("components", [])
         ports = active.get("ports", {})
         state_map = compose_ps(project_name, runtime_root, compose_file)
+        replica_map = compose_ps_replica_counts(project_name, runtime_root, compose_file)
         instances = []
         for item in components:
             service_name = item.get("service_name", item["id"])
             host_port = ports.get(item["id"], "")
             expose_http = bool(item.get("expose_http"))
+            replica_info = replica_map.get(service_name, {"running": 0, "total": 0, "states": []})
             instances.append(
                 {
                     "id": item["id"],
@@ -294,6 +301,8 @@ async def status() -> dict[str, Any]:
                     "host_port": host_port,
                     "url": f"http://localhost:{host_port}" if expose_http and host_port else "",
                     "status": state_map.get(service_name, "unknown"),
+                    "replicas": int(replica_info.get("total", 0)),
+                    "running_replicas": int(replica_info.get("running", 0)),
                 }
             )
         payload["instances"] = instances
@@ -324,6 +333,78 @@ async def logs() -> dict[str, Any]:
         lines.extend(runtime_lines)
 
     return {"lines": lines[-300:]}
+
+
+@app.get("/api/deployments")
+async def deployments() -> dict[str, Any]:
+    active = load_active()
+    items = list_build_artifacts(limit=100)
+    active_build = str(active.get("build_id", "")) if active else ""
+    return {
+        "deployments": [
+            {
+                **item,
+                "active": item.get("build_id", "") == active_build,
+            }
+            for item in items
+        ]
+    }
+
+
+@app.post("/api/scale")
+async def scale_component(payload: dict[str, Any]) -> dict[str, Any]:
+    active = load_active()
+    if not active:
+        raise HTTPException(status_code=400, detail="No active deployment to scale")
+
+    component_id = str(payload.get("component_id", "")).strip()
+    if not component_id:
+        raise HTTPException(status_code=400, detail="component_id is required")
+
+    replicas_raw = payload.get("replicas")
+    try:
+        replicas = int(replicas_raw)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="replicas must be an integer") from exc
+    if replicas < 1:
+        raise HTTPException(status_code=400, detail="replicas must be >= 1")
+
+    components = active.get("components", [])
+    component = next((item for item in components if item.get("id") == component_id), None)
+    if not component:
+        raise HTTPException(status_code=404, detail=f"Unknown component_id: {component_id}")
+    if bool(component.get("expose_http")):
+        raise HTTPException(
+            status_code=400,
+            detail="HTTP-exposed entrypoint components cannot be scaled with host-bound ports",
+        )
+
+    runtime_root = Path(active["runtime_root"])
+    compose_file = Path(active.get("compose_file", str(runtime_root / "docker-compose.deploy.yml")))
+    project_name = active["project_name"]
+    service_name = str(component.get("service_name") or component_id)
+    log_file = Path(active.get("log_file", LOGS_DIR / "scale.log"))
+
+    append_status("scale_started", f"{component_id} -> {replicas}")
+    run_compose(
+        runtime_root,
+        project_name,
+        ["up", "-d", "--scale", f"{service_name}={replicas}", service_name],
+        log_file,
+        compose_file,
+    )
+    append_status("scale_complete", f"{component_id} -> {replicas}")
+
+    state_map = compose_ps(project_name, runtime_root, compose_file)
+    replica_map = compose_ps_replica_counts(project_name, runtime_root, compose_file)
+    replica_info = replica_map.get(service_name, {"running": 0, "total": 0, "states": []})
+    return {
+        "component_id": component_id,
+        "service": service_name,
+        "status": state_map.get(service_name, "unknown"),
+        "replicas": int(replica_info.get("total", 0)),
+        "running_replicas": int(replica_info.get("running", 0)),
+    }
 
 
 def main() -> None:

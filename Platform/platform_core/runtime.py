@@ -256,6 +256,57 @@ def compose_ps(project_name: str, app_root: Path, compose_file: Path) -> dict[st
     return status_by_service
 
 
+def compose_ps_replica_counts(
+    project_name: str,
+    app_root: Path,
+    compose_file: Path,
+) -> dict[str, dict[str, Any]]:
+    result = subprocess.run(
+        [
+            "docker",
+            "compose",
+            "-f",
+            str(compose_file),
+            "--project-name",
+            project_name,
+            "ps",
+            "--format",
+            "json",
+        ],
+        cwd=str(app_root),
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        return {}
+
+    raw = (result.stdout or "").strip()
+    if not raw:
+        return {}
+
+    try:
+        if raw.startswith("["):
+            rows = json.loads(raw)
+        else:
+            rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
+    except json.JSONDecodeError:
+        return {}
+
+    summary: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        service = row.get("Service") or row.get("service") or ""
+        state = str(row.get("State") or row.get("state") or "unknown")
+        if not service:
+            continue
+        bucket = summary.setdefault(service, {"total": 0, "running": 0, "states": []})
+        bucket["total"] += 1
+        bucket["states"].append(state)
+        if state.lower().startswith("running"):
+            bucket["running"] += 1
+
+    return summary
+
+
 def compose_logs(project_name: str, app_root: Path, compose_file: Path, tail: int = 200) -> list[str]:
     result = subprocess.run(
         [

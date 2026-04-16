@@ -86,6 +86,22 @@ def load_build_artifact(build_id: str | None, deployment_id: str | None) -> dict
         client.close()
 
 
+def list_build_artifacts(limit: int = 50) -> list[dict[str, Any]]:
+    client, db, _ = mongo_handles()
+    try:
+        docs = list(db.artifacts.find({}, {"_id": 1, "build_id": 1, "deployment_id": 1, "app_id": 1}).sort("_id", DESCENDING).limit(limit))
+        return [
+            {
+                "build_id": str(doc.get("build_id", "")),
+                "deployment_id": str(doc.get("deployment_id", "")),
+                "app_id": str(doc.get("app_id", "app")),
+            }
+            for doc in docs
+        ]
+    finally:
+        client.close()
+
+
 def restore_images_from_artifact(
     artifact: dict[str, Any],
     log_file: Path,

@@ -187,6 +187,8 @@
         const [events, setEvents] = useState([]);
         const [logs, setLogs] = useState([]);
         const [deploymentSummary, setDeploymentSummary] = useState(null);
+        const [deploymentOptions, setDeploymentOptions] = useState([]);
+        const [selectedBuildId, setSelectedBuildId] = useState("");
 
         useEffect(() => {
           const interval = setInterval(async () => {
@@ -201,6 +203,17 @@
                     orchestrator_api: statusData.orchestrator_api || "",
                     instances: statusData.instances || [],
                   });
+                }
+              }
+
+              const deploymentsResponse = await fetch("/api/deployments");
+              if (deploymentsResponse.ok) {
+                const deploymentsData = await deploymentsResponse.json();
+                const options = deploymentsData.deployments || [];
+                setDeploymentOptions(options);
+                if (!selectedBuildId && options.length) {
+                  const active = options.find((item) => item.active) || options[0];
+                  setSelectedBuildId(active.build_id || "");
                 }
               }
 
@@ -278,17 +291,19 @@
           }
 
           setBuildId(data.build_id);
+          setSelectedBuildId(data.build_id);
           setUploadStatus(`Build complete: ${data.build_id} (ports auto-assigned)`);
         };
 
         const handleDeploy = async () => {
-          if (!buildId) {
-            setUploadStatus("Build the app first.");
+          const chosenBuildId = selectedBuildId || buildId;
+          if (!chosenBuildId) {
+            setUploadStatus("Select a build before deploy.");
             return;
           }
 
           const payload = {
-            build_id: buildId,
+            build_id: chosenBuildId,
           };
 
           setUploadStatus("Deploying from MongoDB artifacts...");
@@ -310,6 +325,24 @@
             orchestrator_api: data.orchestrator_api || "",
             instances: data.instances || [],
           });
+        };
+
+        const handleScale = async (componentId, currentReplicas, direction) => {
+          const nextReplicas = Math.max(1, Number(currentReplicas || 1) + direction);
+          setUploadStatus(`Scaling ${componentId} to ${nextReplicas} replicas...`);
+          const response = await fetch("/api/scale", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ component_id: componentId, replicas: nextReplicas }),
+          });
+          const data = await response.json();
+          if (!response.ok) {
+            setUploadStatus(data.detail || `Scale failed for ${componentId}`);
+            return;
+          }
+          setUploadStatus(
+            `Scaled ${componentId}: ${data.running_replicas}/${data.replicas} replicas running`
+          );
         };
 
         return React.createElement(
@@ -401,6 +434,32 @@
                   "Deploy Built App"
                 )
               : null,
+            deploymentOptions.length
+              ? React.createElement(
+                  React.Fragment,
+                  null,
+                  React.createElement("h3", null, "Select Deployment"),
+                  React.createElement(
+                    "select",
+                    {
+                      value: selectedBuildId,
+                      onChange: (event) => setSelectedBuildId(event.target.value),
+                    },
+                    deploymentOptions.map((item) =>
+                      React.createElement(
+                        "option",
+                        { key: item.build_id, value: item.build_id },
+                        `${item.app_id} | ${item.build_id}${item.active ? " (active)" : ""}`
+                      )
+                    )
+                  ),
+                  React.createElement(
+                    "button",
+                    { onClick: handleDeploy },
+                    "Deploy Selected Build"
+                  )
+                )
+              : null,
             uploadStatus
               ? React.createElement("div", { className: "status" }, uploadStatus)
               : null
@@ -437,7 +496,42 @@
                     React.createElement(
                       "div",
                       { className: "instance", key: instance.id },
-                      `${instance.label} | service=${instance.service} | status=${instance.status} | url=${instance.url}`
+                      React.createElement(
+                        React.Fragment,
+                        null,
+                        React.createElement(
+                          "div",
+                          null,
+                          `${instance.label} | service=${instance.service} | status=${instance.status} | url=${instance.url || "n/a"}`
+                        ),
+                        React.createElement(
+                          "div",
+                          { className: "summary-row" },
+                          `replicas=${instance.running_replicas || 0}/${instance.replicas || 0}`
+                        ),
+                        !instance.url
+                          ? React.createElement(
+                              React.Fragment,
+                              null,
+                              React.createElement(
+                                "button",
+                                {
+                                  onClick: () =>
+                                    handleScale(instance.id, instance.replicas || 1, -1),
+                                },
+                                "-1"
+                              ),
+                              React.createElement(
+                                "button",
+                                {
+                                  onClick: () =>
+                                    handleScale(instance.id, instance.replicas || 1, 1),
+                                },
+                                "+1"
+                              )
+                            )
+                          : null
+                      )
                     )
                   )
                 )
