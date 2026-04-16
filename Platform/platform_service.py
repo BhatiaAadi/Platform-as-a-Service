@@ -25,7 +25,7 @@ from platform_core.repository import (
     restore_images_from_artifact,
     store_build_artifact,
 )
-from platform_core.runtime import compose_ps, prepare_runtime_files
+from platform_core.runtime import compose_logs, compose_ps, prepare_runtime_files
 from platform_core.state_store import (
     append_status,
     clear_current,
@@ -36,7 +36,13 @@ from platform_core.state_store import (
     save_current,
 )
 
-app = FastAPI(title="InboxPilot Platform")
+app = FastAPI(title="Agentic App Platform")
+
+
+def _safe_project_token(value: str) -> str:
+    cleaned = "".join(ch if ch.isalnum() else "-" for ch in value.lower())
+    compact = "-".join(part for part in cleaned.split("-") if part)
+    return compact or "app"
 
 
 @app.get("/")
@@ -71,10 +77,12 @@ async def inspect_app(file: UploadFile = File(...)) -> dict[str, Any]:
     config = load_config(app_root)
     components, entrypoint_id, entrypoint_path = build_components(config)
     required_host_env = collect_required_host_env(config)
+    app_id = str(config.get("app", {}).get("app_id", "app"))
     append_status("config_loaded", app_root.name)
     metadata = {
         "deployment_id": deployment_id,
         "app_root": str(app_root),
+        "app_id": app_id,
         "config": config,
         "components": components,
         "entrypoint_id": entrypoint_id,
@@ -84,7 +92,7 @@ async def inspect_app(file: UploadFile = File(...)) -> dict[str, Any]:
 
     return {
         "deployment_id": deployment_id,
-        "app_id": config.get("app", {}).get("app_id", "unknown"),
+        "app_id": app_id,
         "entrypoint": entrypoint_id,
         "components": components,
         "required_host_env": required_host_env,
@@ -106,6 +114,7 @@ async def build(payload: dict[str, Any]) -> dict[str, Any]:
     app_root = find_app_root(extract_dir)
     config = load_config(app_root)
     validate_required_host_env(config)
+    app_id = _safe_project_token(str(config.get("app", {}).get("app_id", "app")))
     components, entrypoint_id, entrypoint_path = build_components(config)
     requested_ports = payload.get("ports", {})
     if not isinstance(requested_ports, dict):
@@ -121,7 +130,7 @@ async def build(payload: dict[str, Any]) -> dict[str, Any]:
     )
 
     build_id = os.urandom(6).hex()
-    project_name = f"inboxpilot_build_{build_id[:8]}"
+    project_name = f"{app_id}-build-{build_id[:8]}"
     log_file = LOGS_DIR / f"build_{build_id}.log"
 
     save_current({"phase": "build", "build_id": build_id, "log_file": str(log_file)})
@@ -141,6 +150,7 @@ async def build(payload: dict[str, Any]) -> dict[str, Any]:
     store_build_artifact(
         build_id=build_id,
         deployment_id=deployment_id,
+        app_id=app_id,
         entrypoint_id=entrypoint_id,
         entrypoint_path=entrypoint_path,
         components=components,
@@ -169,10 +179,11 @@ async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
         deployment_id=payload.get("deployment_id"),
     )
     build_id = artifact["build_id"]
+    app_id = _safe_project_token(str(artifact.get("app_id", "app")))
     append_status("deploy_started", build_id)
 
     runtime_root, compose_file = materialize_deploy_compose(build_id, artifact["compose_deploy"])
-    project_name = f"inboxpilot_{build_id[:8]}"
+    project_name = f"{app_id}-{build_id[:8]}"
     log_file = LOGS_DIR / f"deploy_{build_id}.log"
     save_current({"phase": "deploy", "build_id": build_id, "log_file": str(log_file)})
 
@@ -195,16 +206,20 @@ async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
     ports = artifact["ports"]
     entrypoint_id = artifact["entrypoint_id"]
     entrypoint_path = artifact["entrypoint_path"]
+    entrypoint_port = ports.get(entrypoint_id)
+    if not entrypoint_port:
+        raise HTTPException(status_code=400, detail="Entrypoint must expose HTTP with a host port")
 
     save_active(
         {
             "build_id": build_id,
+            "app_id": app_id,
             "project_name": project_name,
             "runtime_root": str(runtime_root),
             "compose_file": str(compose_file),
             "entrypoint_id": entrypoint_id,
             "entrypoint_path": entrypoint_path,
-            "entrypoint_port": ports[entrypoint_id],
+            "entrypoint_port": entrypoint_port,
             "log_file": str(log_file),
             "components": components,
             "ports": ports,
@@ -216,7 +231,8 @@ async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
     deployed_instances = []
     for item in components:
         service_name = item.get("service_name", item["id"])
-        host_port = ports[item["id"]]
+        host_port = ports.get(item["id"], "")
+        expose_http = bool(item.get("expose_http"))
         deployed_instances.append(
             {
                 "id": item["id"],
@@ -224,12 +240,12 @@ async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
                 "group": item["group"],
                 "service": service_name,
                 "host_port": host_port,
-                "url": f"http://localhost:{host_port}",
+                "url": f"http://localhost:{host_port}" if expose_http and host_port else "",
                 "status": state_map.get(service_name, "unknown"),
             }
         )
 
-    main_url = f"http://localhost:{ports[entrypoint_id]}"
+    main_url = f"http://localhost:{entrypoint_port}"
     orchestrator_url = f"{main_url}{entrypoint_path}"
 
     append_status("main_url", main_url)
@@ -238,6 +254,7 @@ async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "build_id": build_id,
+        "app_id": app_id,
         "project_name": project_name,
         "main_url": main_url,
         "orchestrator_api": orchestrator_url,
@@ -267,6 +284,7 @@ async def status() -> dict[str, Any]:
         for item in components:
             service_name = item.get("service_name", item["id"])
             host_port = ports.get(item["id"], "")
+            expose_http = bool(item.get("expose_http"))
             instances.append(
                 {
                     "id": item["id"],
@@ -274,7 +292,7 @@ async def status() -> dict[str, Any]:
                     "group": item["group"],
                     "service": service_name,
                     "host_port": host_port,
-                    "url": f"http://localhost:{host_port}" if host_port else "",
+                    "url": f"http://localhost:{host_port}" if expose_http and host_port else "",
                     "status": state_map.get(service_name, "unknown"),
                 }
             )
@@ -291,14 +309,21 @@ async def status() -> dict[str, Any]:
 async def logs() -> dict[str, Any]:
     active = load_active()
     current = load_current()
-    log_source = active or current
-    if not log_source:
-        return {"lines": []}
-    log_path = Path(log_source.get("log_file", ""))
-    if not log_path.exists():
-        return {"lines": []}
-    lines = log_path.read_text(encoding="utf-8").splitlines()
-    return {"lines": lines[-200:]}
+    lines: list[str] = []
+
+    log_source = current or active
+    if log_source:
+        log_path = Path(log_source.get("log_file", ""))
+        if log_path.exists():
+            lines.extend(log_path.read_text(encoding="utf-8").splitlines()[-120:])
+
+    if active:
+        runtime_root = Path(active["runtime_root"])
+        compose_file = Path(active.get("compose_file", str(runtime_root / "docker-compose.deploy.yml")))
+        runtime_lines = compose_logs(active["project_name"], runtime_root, compose_file, tail=200)
+        lines.extend(runtime_lines)
+
+    return {"lines": lines[-300:]}
 
 
 def main() -> None:

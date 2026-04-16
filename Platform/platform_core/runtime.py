@@ -34,28 +34,17 @@ def compose_service_specs(
     """
     specs = []
 
-    # Export every component port to every service so app code can resolve
-    # peer endpoints without hardcoded values in config.yaml.
-    shared_port_env: dict[str, str] = {}
     for comp in components:
         cid = comp["id"]
-        token = cid.replace("-", "_").upper()
-        section = str(comp.get("group", "components")).rstrip("s").upper()
-        port = ports[cid]
-        shared_port_env[f"{token}_{section}_PORT"] = port
-        shared_port_env[f"{token}_SERVICE_PORT"] = port
-        shared_port_env[f"{token}_PORT"] = port
-
-    for comp in components:
-        cid = comp["id"]
-        port = ports[cid]
+        expose_http = bool(comp.get("expose_http"))
+        port = ports.get(cid, "")
 
         # Start with platform-injected env vars
         env: dict[str, str] = {
             "CONFIG_PATH": "/app/config.yaml",
-            "PORT": port,
         }
-        env.update(shared_port_env)
+        if expose_http and port:
+            env["PORT"] = str(port)
         # Merge app-declared extra env vars from config.yaml[components][id][env]
         env.update({k: str(v) for k, v in comp.get("env", {}).items()})
 
@@ -65,6 +54,7 @@ def compose_service_specs(
                 "service": comp["service_name"],
                 "command": comp["command"],
                 "port": port,
+                "expose_http": expose_http,
                 "env": env,
                 "depends_on": comp.get("depends_on", []),
             }
@@ -99,8 +89,9 @@ def render_compose(
         lines.append("    environment:")
         for key, value in spec["env"].items():
             lines.append(f"      {key}: \"{value}\"")
-        lines.append("    ports:")
-        lines.append(f"      - \"{spec['port']}:{spec['port']}\"")
+        if spec.get("expose_http") and spec.get("port"):
+            lines.append("    ports:")
+            lines.append(f"      - \"{spec['port']}:{spec['port']}\"")
         dependencies = list(spec.get("depends_on", []))
         if kafka_config and "kafka" not in dependencies:
             dependencies.append("kafka")
@@ -130,8 +121,6 @@ def render_compose(
                 "      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: \"1\"",
                 "      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: \"1\"",
                 "      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: \"0\"",
-                f"    ports:",
-                f"      - \"{kafka_port}:{kafka_port}\"",
                 "",
             ]
         )
@@ -265,3 +254,27 @@ def compose_ps(project_name: str, app_root: Path, compose_file: Path) -> dict[st
         if service:
             status_by_service[service] = state
     return status_by_service
+
+
+def compose_logs(project_name: str, app_root: Path, compose_file: Path, tail: int = 200) -> list[str]:
+    result = subprocess.run(
+        [
+            "docker",
+            "compose",
+            "-f",
+            str(compose_file),
+            "--project-name",
+            project_name,
+            "logs",
+            "--no-color",
+            "--tail",
+            str(max(1, tail)),
+        ],
+        cwd=str(app_root),
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        return []
+    output = result.stdout or ""
+    return output.splitlines()[-tail:]

@@ -18,6 +18,13 @@ def _kafka_retry_config() -> tuple[int, float]:
     return retries, delay_seconds
 
 
+def _json_log(value: Any) -> str:
+    try:
+        return json.dumps(value, ensure_ascii=True, sort_keys=True)
+    except TypeError:
+        return str(value)
+
+
 @dataclass(frozen=True)
 class KafkaInterfaceConfig:
     bootstrap_servers: str
@@ -130,6 +137,7 @@ class KafkaInterfaceClient:
             "target_name": target_name,
             "payload": payload,
         }
+        self._logger.info("kafka_rpc_request %s", _json_log(request))
 
         await self._producer.send_and_wait(self._settings.request_topic, request)
 
@@ -152,9 +160,18 @@ class KafkaInterfaceClient:
             ok = bool(envelope.get("ok"))
             if not ok:
                 error = str(envelope.get("error", "unknown error"))
+                self._logger.error(
+                    "kafka_rpc_response_error request_id=%s trace_id=%s target=%s.%s error=%s",
+                    request_id,
+                    trace_id,
+                    target_kind,
+                    target_name,
+                    error,
+                )
                 raise RuntimeError(error)
 
             data = envelope.get("data", {})
+            self._logger.info("kafka_rpc_response %s", _json_log(envelope))
             if isinstance(data, dict):
                 return data
             return {"value": data}
@@ -169,6 +186,7 @@ class KafkaInterfaceClient:
         await self.start()
         assert self._producer is not None
         envelope = {"trace_id": trace_id, "source": source, "event": event}
+        self._logger.info("kafka_trace_emit %s", _json_log(envelope))
         await self._producer.send_and_wait(self._settings.trace_topic, envelope)
 
 
@@ -270,6 +288,19 @@ class KafkaInterfaceWorker:
         if not isinstance(payload, dict):
             payload = {"value": payload}
 
+        self._logger.info(
+            "kafka_worker_request target=%s.%s payload=%s",
+            self._target_kind,
+            self._target_name,
+            _json_log(
+                {
+                    "request_id": request_id,
+                    "trace_id": trace_id,
+                    "payload": payload,
+                }
+            ),
+        )
+
         response: dict[str, Any]
         try:
             outcome = self._handler(trace_id, payload)
@@ -295,4 +326,10 @@ class KafkaInterfaceWorker:
             }
 
         assert self._producer is not None
+        self._logger.info(
+            "kafka_worker_response target=%s.%s payload=%s",
+            self._target_kind,
+            self._target_name,
+            _json_log(response),
+        )
         await self._producer.send_and_wait(self._settings.response_topic, response)

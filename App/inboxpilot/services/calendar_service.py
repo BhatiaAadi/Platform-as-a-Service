@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import os
-from contextlib import asynccontextmanager
-
-from fastapi import FastAPI
+import asyncio
+import signal
 
 from inboxpilot.config_loader import load_config
 from inboxpilot.logging_utils import get_logger
@@ -33,31 +31,25 @@ worker = KafkaInterfaceWorker(
 )
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
+async def _serve() -> None:
     await worker.start()
     logger.info("Calendar kafka worker started")
+    stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
     try:
-        yield
+        loop.add_signal_handler(signal.SIGINT, stop_event.set)
+        loop.add_signal_handler(signal.SIGTERM, stop_event.set)
+    except NotImplementedError:
+        pass
+    try:
+        await stop_event.wait()
     finally:
         await worker.stop()
         logger.info("Calendar kafka worker stopped")
 
-
-app = FastAPI(title="InboxPilot Tool: calendar", lifespan=lifespan)
-
-
-@app.get("/health")
-async def health() -> dict[str, str]:
-    return {"status": "ok", "tool": "calendar", "transport": "kafka"}
-
-
 def main() -> None:
-    import uvicorn
-
-    port = int(os.getenv("PORT", "8000"))
-    logger.info("Starting calendar service port=%s", port)
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    logger.info("Starting calendar kafka worker")
+    asyncio.run(_serve())
 
 
 if __name__ == "__main__":

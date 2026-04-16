@@ -25,6 +25,7 @@ def mongo_handles() -> tuple[MongoClient, Any, gridfs.GridFS]:
 def store_build_artifact(
     build_id: str,
     deployment_id: str,
+    app_id: str,
     entrypoint_id: str,
     entrypoint_path: str,
     components: list[dict[str, Any]],
@@ -54,6 +55,7 @@ def store_build_artifact(
             {
                 "build_id": build_id,
                 "deployment_id": deployment_id,
+                "app_id": app_id,
                 "entrypoint_id": entrypoint_id,
                 "entrypoint_path": entrypoint_path,
                 "components": components,

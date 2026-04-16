@@ -136,6 +136,7 @@ def build_components(config: dict[str, Any]) -> tuple[list[dict[str, Any]], str,
             "env": spec.get("env", {}),
             "depends_on": spec.get("depends_on", []),
             "default_port": take_fallback_port(),
+            "expose_http": entrypoint_id == "orchestrator",
         }
     )
 
@@ -153,6 +154,7 @@ def build_components(config: dict[str, Any]) -> tuple[list[dict[str, Any]], str,
                 "env": spec.get("env", {}),
                 "depends_on": spec.get("depends_on", []),
                 "default_port": take_fallback_port(),
+                "expose_http": key == entrypoint_id,
             }
         )
 
@@ -170,6 +172,7 @@ def build_components(config: dict[str, Any]) -> tuple[list[dict[str, Any]], str,
                 "env": spec.get("env", {}),
                 "depends_on": spec.get("depends_on", []),
                 "default_port": take_fallback_port(),
+                "expose_http": key == entrypoint_id,
             }
         )
 
@@ -198,6 +201,8 @@ def validate_ports(ports: dict[str, Any], components: list[dict[str, Any]]) -> d
 
     for item in components:
         cid = item["id"]
+        if not bool(item.get("expose_http")):
+            continue
         if cid in ports:
             try:
                 chosen = int(str(ports[cid]))

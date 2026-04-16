@@ -1,9 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import os
-from contextlib import asynccontextmanager
-
-from fastapi import FastAPI
+import signal
 
 from inboxpilot.agents.classify_agent import ClassifyAgent
 from inboxpilot.agents.fetch_agent import FetchAgent
@@ -50,33 +49,27 @@ async def _handle_agent(payload: dict[str, object]) -> dict[str, object]:
     return response.model_dump()
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
+async def _serve() -> None:
     await agent.start()
     await worker.start()
     logger.info("Agent kafka worker started kind=%s", agent_kind)
+    stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
     try:
-        yield
+        loop.add_signal_handler(signal.SIGINT, stop_event.set)
+        loop.add_signal_handler(signal.SIGTERM, stop_event.set)
+    except NotImplementedError:
+        pass
+    try:
+        await stop_event.wait()
     finally:
         await worker.stop()
         await agent.stop()
         logger.info("Agent kafka worker stopped kind=%s", agent_kind)
 
-
-app = FastAPI(title=f"InboxPilot Agent: {agent_kind}", lifespan=lifespan)
-
-
-@app.get("/health")
-async def health() -> dict[str, str]:
-    return {"status": "ok", "agent": agent_kind, "transport": "kafka"}
-
-
 def main() -> None:
-    import uvicorn
-
-    port = int(os.getenv("PORT", "8000"))
-    logger.info("Starting agent service kind=%s port=%s", agent_kind, port)
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    logger.info("Starting agent kafka worker kind=%s", agent_kind)
+    asyncio.run(_serve())
 
 
 if __name__ == "__main__":
