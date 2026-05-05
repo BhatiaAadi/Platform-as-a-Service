@@ -240,7 +240,12 @@ def compose_service_specs(
         service_name = f"pod-{pod_idx + 1}"
         pod_list = pod_components[pod_idx] if pod_idx < len(pod_components) else []
         pod_component_str = ",".join(pod_list)
-        pod_env = {**env, "POD_COMPONENTS": pod_component_str}
+        pod_env = {
+            **env,
+            "POD_COMPONENTS": pod_component_str,
+            "POD_ID": service_name,
+            "LB_URL": "http://lb:8100",
+        }
         specs.append(
             {
                 "id": service_name,
@@ -263,6 +268,7 @@ def render_compose(
     app_root: Path,
     dockerfile_path: Path,
     kafka_config: dict[str, Any] | None = None,
+    lb_command: str = "python -m app.services.lb_service",
 ) -> str:
     """Render a docker-compose YAML string from component specs.
 
@@ -274,8 +280,7 @@ def render_compose(
     """
     lines: list[str] = ["services:"]
 
-    # Track whether we've already added Kafka (only one instance)
-    kafka_added = False
+    lb_enabled = bool(kafka_config) and bool(image_tags.get("pod-1"))
 
     for spec in specs:
         service = spec["service"]
@@ -297,7 +302,9 @@ def render_compose(
             lines.append("    ports:")
             lines.append(f"      - \"{port}:{port}\"")
         dependencies = list(spec.get("depends_on", []))
-        if kafka_config and "kafka" not in dependencies and not kafka_added:
+        if lb_enabled and "lb" not in dependencies:
+            dependencies.append("lb")
+        if kafka_config and "kafka" not in dependencies:
             dependencies.append("kafka")
         if dependencies:
             lines.append("    depends_on:")
@@ -305,8 +312,24 @@ def render_compose(
                 lines.append(f"      - {dep}")
         lines.append("")
 
+    if lb_enabled:
+        lb_image = image_tags.get("pod-1", "")
+        lines.extend(
+            [
+                "  lb:",
+                f"    image: {lb_image}",
+                f"    command: {lb_command}",
+                "    environment:",
+                "      CONFIG_PATH: \"/app/config.yaml\"",
+                "      POD_ID: \"lb\"",
+                "    depends_on:",
+                "      - kafka",
+                "",
+            ]
+        )
+
     # Append Kafka if the app uses it (only once, on pod 1)
-    if kafka_config and not kafka_added:
+    if kafka_config:
         bootstrap = kafka_config.get("bootstrap_servers", "kafka:9092")
         kafka_port = bootstrap.split(":")[-1] if ":" in bootstrap else "9092"
         lines.extend(
@@ -330,6 +353,19 @@ def render_compose(
         )
 
     return "\n".join(lines)
+
+
+def _infer_lb_command(config: dict[str, Any]) -> str:
+    entrypoint_id = str(config.get("app", {}).get("entrypoint", "orchestrator"))
+    entry_cmd = str(
+        config.get("components", {}).get(entrypoint_id, {}).get("command", "")
+    ).strip()
+    if entry_cmd.startswith("python -m ") and ".services." in entry_cmd:
+        module = entry_cmd[len("python -m "):]
+        prefix = module.split(".services.", 1)[0].strip()
+        if prefix:
+            return f"python -m {prefix}.services.lb_service"
+    return "python -m app.services.lb_service"
 
 
 def _make_dockerfile(app_root: Path, config: dict[str, Any]) -> str:
@@ -415,6 +451,7 @@ def prepare_runtime_files(
     }
 
     kafka_config = config.get("kafka")
+    lb_command = _infer_lb_command(config)
 
     build_compose_path = runtime_root / "docker-compose.build.yml"
     deploy_compose_path = runtime_root / "docker-compose.deploy.yml"
@@ -426,6 +463,7 @@ def prepare_runtime_files(
         app_root=app_root,
         dockerfile_path=dockerfile_path,
         kafka_config=kafka_config,
+        lb_command=lb_command,
     )
     deploy_compose = render_compose(
         specs,
@@ -434,6 +472,7 @@ def prepare_runtime_files(
         app_root=app_root,
         dockerfile_path=dockerfile_path,
         kafka_config=kafka_config,
+        lb_command=lb_command,
     )
 
     build_compose_path.write_text(build_compose, encoding="utf-8")

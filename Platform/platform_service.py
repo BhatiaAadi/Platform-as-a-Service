@@ -143,6 +143,33 @@ def _sync_assignments_with_runtime(
     return pod_assignments
 
 
+def _read_lb_metrics(
+    runtime_root: Path,
+    project_name: str,
+    compose_file: Path,
+    log_file: Path,
+) -> dict[str, Any]:
+    script = (
+        "import urllib.request\n"
+        "resp=urllib.request.urlopen('http://127.0.0.1:8100/metrics', timeout=4)\n"
+        "print(resp.read().decode('utf-8'))\n"
+    )
+    try:
+        out = run_compose(
+            runtime_root,
+            project_name,
+            ["exec", "-T", "lb", "python", "-c", script],
+            log_file,
+            compose_file,
+        ).strip()
+    except HTTPException:
+        return {"ok": False, "instances": [], "detail": "lb_unavailable"}
+    try:
+        return json.loads(out.splitlines()[-1])
+    except (json.JSONDecodeError, IndexError):
+        return {"ok": False, "instances": [], "detail": "lb_metrics_parse_error"}
+
+
 def _ensure_pod_service_running(
     runtime_root: Path,
     project_name: str,
@@ -507,6 +534,12 @@ async def status() -> dict[str, Any]:
                 svc["status"] = status
         payload["pod_assignments"] = pod_assignments
         payload["app_lifecycle"] = active.get("app_lifecycle", {})
+        payload["lb_metrics"] = _read_lb_metrics(
+            runtime_root=runtime_root,
+            project_name=project_name,
+            compose_file=compose_file,
+            log_file=Path(active.get("log_file", LOGS_DIR / "lb_metrics.log")),
+        )
 
     return payload
 

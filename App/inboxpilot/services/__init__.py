@@ -4,4 +4,5 @@ __all__ = [
     "imap_service",
     "draft_service",
     "orchestrator_service",
+    "lb_service",
 ]

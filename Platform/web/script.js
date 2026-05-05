@@ -31,6 +31,8 @@ const deployPodTopo = $("#deployPodTopo");
 const deployLogs = $("#deployLogs");
 const serviceScale = $("#serviceScale");
 const scaleMsg = $("#scaleMsg");
+const deployLbMetrics = $("#deployLbMetrics");
+const lbMetricsStatus = $("#lbMetricsStatus");
 
 // --- State ---
 let currentDeployment = null;
@@ -146,6 +148,23 @@ function renderPodTopologyTable(podAssignments) {
       <td class=\"mono-link\">${row.replicaLabel}</td>
       <td class=\"mono-link\">${row.serviceName}</td>
       <td>${badge}</td>
+    </tr>`;
+  });
+  html += "</tbody></table>";
+  return html;
+}
+
+function renderLbMetricsTable(lbMetrics) {
+  const rows = (lbMetrics && lbMetrics.instances) ? lbMetrics.instances : [];
+  if (!rows.length) return "<div class=\"text-muted\">No LB instances registered.</div>";
+  let html = "<table><thead><tr><th>Target</th><th>Instance</th><th>Pod</th><th>RPS(1s)</th><th>Last Seen (s)</th></tr></thead><tbody>";
+  rows.forEach((row) => {
+    html += `<tr>
+      <td class=\"mono-link\">${row.target || `${row.target_kind}.${row.target_name}`}</td>
+      <td class=\"mono-link\">${row.instance_id || ""}</td>
+      <td class=\"mono-link\">${row.pod_id || ""}</td>
+      <td class=\"mono-link\">${row.rps_1s ?? 0}</td>
+      <td class=\"mono-link\">${row.last_seen_age_s ?? ""}</td>
     </tr>`;
   });
   html += "</tbody></table>";
@@ -384,6 +403,7 @@ async function loadDeploymentDetails(buildId) {
   deployComponents.innerHTML = "";
   deployPodTopo.innerHTML = "";
   serviceScale.innerHTML = "";
+  if (deployLbMetrics) deployLbMetrics.innerHTML = "";
   deployLogs.textContent = "Loading logs...";
 
   try {
@@ -410,6 +430,7 @@ async function loadDeploymentDetails(buildId) {
     if (!isActive) {
       serviceScale.innerHTML = "<div class=\"text-muted\">Service scaling is available only for the active deployment.</div>";
       deployPodTopo.innerHTML = "<div class=\"text-muted\">Pod topology is available only for the active deployment.</div>";
+      if (deployLbMetrics) deployLbMetrics.innerHTML = "<div class=\"text-muted\">LB metrics are available only for the active deployment.</div>";
     } else {
       const statusRes = await fetch(`${API}/api/status`);
       const statusData = statusRes.ok ? await statusRes.json() : {};
@@ -424,6 +445,7 @@ async function loadDeploymentDetails(buildId) {
       });
 
       deployPodTopo.innerHTML = renderPodTopologyTable(podAssignments);
+      if (deployLbMetrics) deployLbMetrics.innerHTML = renderLbMetricsTable(statusData.lb_metrics || {});
 
       serviceScale.innerHTML = comps.map((c) => {
         const count = counts[c.id] || 0;
@@ -521,6 +543,9 @@ async function loadStatus() {
       instancesBox.innerHTML = instHtml;
     } else {
       instancesBox.innerHTML = "Deploy an app to see instances.";
+    }
+    if (lbMetricsStatus) {
+      lbMetricsStatus.innerHTML = renderLbMetricsTable(data.lb_metrics || {});
     }
 
     // URLs

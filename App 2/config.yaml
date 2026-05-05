@@ -1,0 +1,67 @@
+app:
+  app_id: "inboxpilot"
+  orchestrator_url: "orchestrator"
+  entrypoint: "orchestrator"
+  entrypoint_path: "/orchestrate"
+
+agents:
+  classify: "classify-agent"
+  fetch: "fetch-agent"
+  respond: "respond-agent"
+
+tools:
+  calendar: "calendar-tool"
+  imap: "imap-tool"
+  draft: "draft-tool"
+
+model:
+  provider: "groq"
+  model_name: "llama-3.3-70b-versatile"
+
+kafka:
+  bootstrap_servers: "kafka:9092"
+  request_topic: "inboxpilot-rpc-requests"
+  response_topic: "inboxpilot-rpc-responses"
+  trace_topic: "inboxpilot-trace"
+  request_timeout_ms: 30000
+
+# components: tells the platform HOW to run each component.
+# The platform injects CONFIG_PATH for all components.
+# The platform injects PORT only for HTTP entrypoint components.
+# Put business/runtime secrets explicitly under each component env block.
+# depends_on lists other component ids this service must wait for.
+components:
+  orchestrator:
+    command: "python -m inboxpilot.services.orchestrator_service"
+    depends_on: ["kafka"]
+    env:
+      KAFKA_STARTUP_RETRIES: "45"
+      KAFKA_RETRY_DELAY_SECONDS: "2"
+
+  classify:
+    command: "python -m inboxpilot.services.agent_service"
+    env:
+      AGENT_KIND: "classify"
+      GROQ_API_KEY: "${GROQ_API_KEY}"
+
+  fetch:
+    command: "python -m inboxpilot.services.agent_service"
+    env:
+      AGENT_KIND: "fetch"
+      GROQ_API_KEY: "${GROQ_API_KEY}"
+
+  respond:
+    command: "python -m inboxpilot.services.agent_service"
+    env:
+      AGENT_KIND: "respond"
+
+  calendar:
+    command: "python -m inboxpilot.services.calendar_service"
+
+  imap:
+    command: "python -m inboxpilot.services.imap_service"
+
+  draft:
+    command: "python -m inboxpilot.services.draft_service"
+    env:
+      GROQ_API_KEY: "${GROQ_API_KEY}"
