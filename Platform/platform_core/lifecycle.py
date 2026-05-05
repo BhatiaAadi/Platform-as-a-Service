@@ -234,13 +234,27 @@ class MasterLifecycleManager:
         for pod in assignments:
             pod_index = int(pod.get("index", 0))
             service_name = f"pod-{pod_index + 1}"
+            try:
+                run_compose(
+                    runtime_root,
+                    project_name,
+                    ["up", "-d", service_name],
+                    log_file,
+                    compose_file,
+                )
+            except HTTPException:
+                self._append_status("pod_runtime_reconcile_skip", f"{service_name}:up_failed")
+                continue
+
             assigned = {
                 str(svc.get("component_id", "")).strip()
                 for svc in pod.get("services", [])
                 if str(svc.get("component_id", "")).strip()
             }
-            unassigned = [comp_id for comp_id in component_ids if comp_id not in assigned]
-            for component_id in unassigned:
+
+            for component_id in component_ids:
+                if component_id in assigned:
+                    continue
                 try:
                     run_compose(
                         runtime_root,
@@ -260,8 +274,10 @@ class MasterLifecycleManager:
                 except HTTPException:
                     self._append_status(
                         "pod_runtime_reconcile_skip",
-                        f"{service_name}:{component_id}",
+                        f"{service_name}:{component_id}:stop_failed",
                     )
+            for svc in pod.get("services", []):
+                svc["status"] = "running"
         self._append_status("pod_runtime_reconcile_complete", f"pods={len(assignments)}")
 
     def _verify_repository_ready(self, artifact: dict[str, Any]) -> None:

@@ -77,17 +77,28 @@ def _make_pod_entrypoint(
 
         env_parts = [f"{key}={_shell_env_value(value)}" for key, value in env_map.items()]
         env_blob = " ".join(env_parts)
-        cmd = shlex.quote(str(comp.get("command", "")))
+        raw_cmd = str(comp.get("command", ""))
+        cmd = shlex.quote(raw_cmd)
+        escaped_exec_cmd = raw_cmd.replace('"', '\\"')
         label = shlex.quote(comp_id)
-        lines.append(
-            f"if [ -n \"$POD_COMPONENTS\" ]; then case \",${{POD_COMPONENTS}},\" in *\",{comp_id},\"*) ;; *) continue ;; esac; fi"
-        )
+        lines.append("start_comp=1")
+        lines.append("if [ -n \"$POD_COMPONENTS\" ]; then")
+        lines.append(f"  case \",${{POD_COMPONENTS}},\" in *\",{comp_id},\"*) ;; *) start_comp=0 ;; esac")
+        lines.append("fi")
+        lines.append("if [ \"$start_comp\" != \"1\" ]; then")
+        lines.append(f"  echo \"skipping {label}\"")
+        lines.append("else")
         lines.append(f"echo \"starting {label}\"")
-        lines.append(f"env {env_blob} sh -c {cmd} >/proc/1/fd/1 2>/proc/1/fd/2 &")
+        lines.append(f"env {env_blob} sh -c \"exec {escaped_exec_cmd}\" >/proc/1/fd/1 2>/proc/1/fd/2 &")
         lines.append(f"echo $! >> \"$PID_DIR/{comp_id}.txt\"")
         lines.append("pids=\"$pids $!\"")
+        lines.append("fi")
 
-    lines.append("wait $pids")
+    lines.append("if [ -z \"$pids\" ]; then")
+    lines.append("  while true; do sleep 3600; done")
+    lines.append("fi")
+    lines.append("wait $pids || true")
+    lines.append("while true; do sleep 3600; done")
     lines.append("")
     return "\n".join(lines)
 
@@ -144,7 +155,7 @@ def _make_pod_supervisor(
             "esac",
             "case \"$ACTION\" in",
             "  start)",
-            "    sh -c \"$CMD\" >/proc/1/fd/1 2>/proc/1/fd/2 &",
+            "    sh -c \"exec $CMD\" >/proc/1/fd/1 2>/proc/1/fd/2 &",
             "    PID=$!",
             "    echo $PID >> \"$PID_FILE\"",
             "    echo \"started $COMP pid=$PID\"",
@@ -154,14 +165,22 @@ def _make_pod_supervisor(
             "      echo \"no pid file for $COMP\"",
             "      exit 0",
             "    fi",
-            "    PID=$(tail -n 1 \"$PID_FILE\" | tr -d '\\n' || true)",
-            "    if [ -z \"$PID\" ]; then",
-            "      echo \"no pids for $COMP\"",
-            "      exit 0",
+            "    killed=0",
+            "    alive=0",
+            "    while IFS= read -r PID; do",
+            "      PID=$(echo \"$PID\" | tr -d '\\n' || true)",
+            "      [ -n \"$PID\" ] || continue",
+            "      if ps -p \"$PID\" >/dev/null 2>&1; then",
+            "        alive=$((alive+1))",
+            "        kill \"$PID\" 2>/dev/null || true",
+            "        echo \"stopped $COMP pid=$PID\"",
+            "        killed=$((killed+1))",
+            "      fi",
+            "    done < \"$PID_FILE\"",
+            "    : > \"$PID_FILE\"",
+            "    if [ \"$alive\" -eq 0 ]; then",
+            "      echo \"no live process found for $COMP\"",
             "    fi",
-            "    kill \"$PID\" 2>/dev/null || true",
-            "    echo \"stopped $COMP pid=$PID\"",
-            "    sed -i -e '$d' \"$PID_FILE\" 2>/dev/null || true",
             "    ;;",
             "  *)",
             "    echo \"usage: pod_supervisor.sh <start|stop> <component_id>\"",
@@ -334,6 +353,7 @@ def _make_dockerfile(app_root: Path, config: dict[str, Any]) -> str:
         f"FROM {base_image}\n\n"
         "WORKDIR /app\n"
         "ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1\n\n"
+        "RUN apt-get update && apt-get install -y --no-install-recommends procps && rm -rf /var/lib/apt/lists/*\n\n"
         "COPY requirements.txt /app/requirements.txt\n"
         "RUN pip install --no-cache-dir -r /app/requirements.txt\n\n"
         "COPY . /app\n"

@@ -65,6 +65,100 @@ def _count_component_instances(pod_assignments: list[dict[str, Any]], component_
     )
 
 
+def _runtime_pid_count(
+    runtime_root: Path,
+    project_name: str,
+    compose_file: Path,
+    service_name: str,
+    component_id: str,
+) -> int:
+    script = (
+        f'PID_FILE="/app/.platform/pids/{component_id}.txt"; '
+        'if [ ! -f "$PID_FILE" ]; then echo 0; exit 0; fi; '
+        'c=0; '
+        'while IFS= read -r p; do '
+        '  [ -n "$p" ] || continue; '
+        '  if kill -0 "$p" 2>/dev/null; then c=$((c+1)); fi; '
+        'done < "$PID_FILE"; '
+        'echo "$c"'
+    )
+    try:
+        out = run_compose(
+            runtime_root,
+            project_name,
+            ["exec", "-T", service_name, "sh", "-lc", script],
+            LOGS_DIR / "status_runtime_probe.log",
+            compose_file,
+        ).strip()
+    except HTTPException:
+        return 0
+    try:
+        return max(0, int(out.splitlines()[-1].strip()))
+    except (TypeError, ValueError, IndexError):
+        return 0
+
+
+def _sync_assignments_with_runtime(
+    runtime_root: Path,
+    project_name: str,
+    compose_file: Path,
+    components: list[dict[str, Any]],
+    pod_assignments: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    component_ids = [str(item.get("id", "")).strip() for item in components]
+    component_ids = [item for item in component_ids if item]
+    if not pod_assignments or not component_ids:
+        return pod_assignments
+
+    for pod in pod_assignments:
+        pod_index = int(pod.get("index", 0))
+        service_name = f"pod-{pod_index + 1}"
+        services = list(pod.get("services", []))
+        rebuilt: list[dict[str, Any]] = []
+        for component_id in component_ids:
+            runtime_count = _runtime_pid_count(
+                runtime_root=runtime_root,
+                project_name=project_name,
+                compose_file=compose_file,
+                service_name=service_name,
+                component_id=component_id,
+            )
+            if runtime_count <= 0:
+                continue
+            for _ in range(runtime_count):
+                rebuilt.append(
+                    {
+                        "component_id": component_id,
+                        "service_name": service_name,
+                        "pod_index": pod_index,
+                        "status": "running",
+                    }
+                )
+
+        if rebuilt:
+            pod["services"] = rebuilt
+        else:
+            pod["services"] = services
+
+    return pod_assignments
+
+
+def _ensure_pod_service_running(
+    runtime_root: Path,
+    project_name: str,
+    compose_file: Path,
+    log_file: Path,
+    service_name: str,
+) -> None:
+    run_compose(
+        runtime_root,
+        project_name,
+        ["up", "-d", service_name],
+        log_file,
+        compose_file,
+    )
+
+
 @app.get("/")
 async def index() -> FileResponse:
     web_root = Path(__file__).resolve().parent / "web" / "index.html"
@@ -370,7 +464,14 @@ async def status() -> dict[str, Any]:
         state_map = compose_ps(project_name, runtime_root, compose_file)
         pod_service_name = "pod-1"
         instances = []
-        pod_assignments = active.get("pod_assignments", [])
+        pod_assignments = _sync_assignments_with_runtime(
+            runtime_root=runtime_root,
+            project_name=project_name,
+            compose_file=compose_file,
+            components=components,
+            pod_assignments=active.get("pod_assignments", []),
+        )
+        save_active({**active, "pod_assignments": pod_assignments})
         for item in components:
             service_name = pod_service_name
             host_port = ports.get(item["id"], "")
@@ -594,6 +695,13 @@ async def scale(payload: dict[str, Any]) -> dict[str, Any]:
         )
         pod_index = int(target_pod.get("index", 0))
         service_name = f"pod-{pod_index + 1}"
+        _ensure_pod_service_running(
+            runtime_root=runtime_root,
+            project_name=project_name,
+            compose_file=compose_file,
+            log_file=log_file,
+            service_name=service_name,
+        )
         run_compose(
             runtime_root,
             project_name,
@@ -629,6 +737,13 @@ async def scale(payload: dict[str, Any]) -> dict[str, Any]:
         if count_in_pod == 0:
             break
 
+        _ensure_pod_service_running(
+            runtime_root=runtime_root,
+            project_name=project_name,
+            compose_file=compose_file,
+            log_file=log_file,
+            service_name=service_name,
+        )
         run_compose(
             runtime_root,
             project_name,
@@ -647,7 +762,13 @@ async def scale(payload: dict[str, Any]) -> dict[str, Any]:
 
     save_active({
         **active,
-        "pod_assignments": pod_assignments,
+        "pod_assignments": _sync_assignments_with_runtime(
+            runtime_root=runtime_root,
+            project_name=project_name,
+            compose_file=compose_file,
+            components=components,
+            pod_assignments=pod_assignments,
+        ),
     })
 
     return {
