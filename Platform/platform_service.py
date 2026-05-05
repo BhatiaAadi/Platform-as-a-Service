@@ -545,79 +545,122 @@ async def scale(payload: dict[str, Any]) -> dict[str, Any]:
     project_name = active["project_name"]
     log_file = Path(active.get("log_file", LOGS_DIR / "scale.log"))
 
-    # Pod scaling (Task 2): pod_count param scales all pods to N containers
-    new_pod_count = payload.get("pod_count")
-    if new_pod_count is not None:
-        try:
-            new_pod_count = int(new_pod_count)
-        except (TypeError, ValueError) as exc:
-            raise HTTPException(status_code=400, detail="pod_count must be an integer") from exc
-        if new_pod_count < 1:
-            raise HTTPException(status_code=400, detail="pod_count must be >= 1")
+    component_id = str(payload.get("component_id", "")).strip()
+    if not component_id:
+        raise HTTPException(status_code=400, detail="component_id is required")
 
-        old_pod_count = len(active.get("pod_assignments", []))
-        ports = active.get("ports", {})
-        entrypoint_id = active.get("entrypoint_id")
-        entrypoint_port = ports.get(entrypoint_id, "")
+    replicas_raw = payload.get("replicas")
+    try:
+        replicas = int(replicas_raw)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="replicas must be an integer") from exc
+    if replicas < 1:
+        raise HTTPException(status_code=400, detail="replicas must be >= 1")
 
-        # Bring up or tear down each pod
-        # Note: compose file is static (all pod services pre-generated at build time).
-        # Scaling toggles pods on/off rather than regenerating the compose file.
-        if new_pod_count > old_pod_count:
-            for pod_idx in range(old_pod_count, new_pod_count):
-                pod_num = pod_idx + 1
-                service_name = f"pod-{pod_num}"
-                run_compose(runtime_root, project_name, ["up", "-d", service_name], log_file, compose_file)
-        elif new_pod_count < old_pod_count:
-            for pod_idx in range(new_pod_count, old_pod_count):
-                pod_num = pod_idx + 1
-                service_name = f"pod-{pod_num}"
-                # Stop (not down) — containers are removed but compose file stays static
-                run_compose(runtime_root, project_name, ["stop", service_name], log_file, compose_file)
+    components = active.get("components", [])
+    component = next((item for item in components if item.get("id") == component_id), None)
+    if not component:
+        raise HTTPException(status_code=404, detail=f"Unknown component_id: {component_id}")
+    if bool(component.get("expose_http")):
+        raise HTTPException(
+            status_code=400,
+            detail="HTTP-exposed components cannot be scaled inside a pod",
+        )
 
-        # Update backends for dispatcher (host port exists only for pod 1)
-        backends = [f"http://localhost:{entrypoint_port}"]
+    pod_assignments = active.get("pod_assignments", [])
+    if not pod_assignments:
+        raise HTTPException(status_code=400, detail="No pod assignments available")
 
-        # Regenerate pod assignments with actual Docker status
-        state_map = compose_ps(project_name, runtime_root, compose_file)
-        new_pods = []
-        for pod_idx in range(new_pod_count):
-            new_pods.append({
-                "id": f"pod-{pod_idx + 1}",
-                "index": pod_idx,
-                "services": [],
-            })
-        components = active.get("components", [])
-        for comp in components:
-            for pod_idx in range(new_pod_count):
-                svc_name = f"pod-{pod_idx + 1}"
-                docker_status = state_map.get(svc_name, "unknown")
-                new_pods[pod_idx]["services"].append({
-                    "component_id": comp.get("id", "unknown"),
-                    "service_name": svc_name,
-                    "pod_index": pod_idx,
-                    "status": docker_status if docker_status else "pending",
-                })
+    def current_count() -> int:
+        return sum(
+            1
+            for pod in pod_assignments
+            for svc in pod.get("services", [])
+            if svc.get("component_id") == component_id
+        )
 
-        save_active({
-            **active,
-            "pod_count": new_pod_count,
-            "pod_assignments": new_pods,
-            "dispatcher": {
-                **active.get("dispatcher", {}),
-                "backends": backends,
-            },
-        })
+    desired = replicas
+    existing = current_count()
+    min_replicas = len(pod_assignments)
+    if desired < min_replicas:
+        raise HTTPException(
+            status_code=400,
+            detail=f"replicas must be >= {min_replicas} (one per pod)",
+        )
 
-        return {
-            "pod_count": new_pod_count,
-            "pods": new_pods,
-        }
+        cmd = str(component.get("command", "")).strip()
+        if not cmd:
+            raise HTTPException(status_code=400, detail="component command is missing")
 
-    raise HTTPException(
-        status_code=400,
-        detail="Per-component scaling is disabled in pod-container mode",
-    )
+    scale_events: list[dict[str, Any]] = []
+    while existing < desired:
+        target_pod = min(
+            pod_assignments,
+            key=lambda pod: (len(pod.get("services", [])), int(pod.get("index", 0))),
+        )
+        pod_index = int(target_pod.get("index", 0))
+        service_name = f"pod-{pod_index + 1}"
+        run_compose(
+            runtime_root,
+            project_name,
+            ["exec", "-T", service_name, "sh", "/app/.platform/pod_supervisor.sh", "start", component_id],
+            log_file,
+            compose_file,
+        )
+
+        target_pod.setdefault("services", []).append(
+            {
+                "component_id": component_id,
+                "service_name": service_name,
+                "pod_index": pod_index,
+                "status": "running",
+            }
+        )
+        scale_events.append({"action": "start", "pod": service_name})
+        existing += 1
+
+    while existing > desired:
+        target_pod = max(
+            pod_assignments,
+            key=lambda pod: (
+                sum(1 for svc in pod.get("services", []) if svc.get("component_id") == component_id),
+                -int(pod.get("index", 0)),
+            ),
+        )
+        pod_index = int(target_pod.get("index", 0))
+        service_name = f"pod-{pod_index + 1}"
+        count_in_pod = sum(
+            1 for svc in target_pod.get("services", []) if svc.get("component_id") == component_id
+        )
+        if count_in_pod <= 1:
+            break
+
+        run_compose(
+            runtime_root,
+            project_name,
+            ["exec", "-T", service_name, "sh", "/app/.platform/pod_supervisor.sh", "stop", component_id],
+            log_file,
+            compose_file,
+        )
+
+        for index in range(len(target_pod.get("services", [])) - 1, -1, -1):
+            if target_pod["services"][index].get("component_id") == component_id:
+                target_pod["services"].pop(index)
+                break
+
+        scale_events.append({"action": "stop", "pod": service_name})
+        existing -= 1
+
+    save_active({
+        **active,
+        "pod_assignments": pod_assignments,
+    })
+
+    return {
+        "component_id": component_id,
+        "replicas": desired,
+        "events": scale_events,
+    }
 
 
 def main() -> None:

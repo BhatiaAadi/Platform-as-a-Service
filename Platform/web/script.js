@@ -16,10 +16,8 @@ const btnPodMinus = $("#btnPodMinus");
 const btnPodPlus = $("#btnPodPlus");
 const podCountInput = $("#podCount");
 const deployMsg = $("#deployMsg");
-const quickMsg = $("#quickMsg");
 const componentList = $("#componentList");
 const podTopo = $("#podTopo");
-const btnQuickDeploy = $("#btnQuickDeploy");
 const appUrl = $("#appUrl");
 const deployTable = $("#deployTable");
 const noDeploy = $("#noDeploy");
@@ -30,10 +28,7 @@ const deployDetails = $("#deployDetails");
 const deployMeta = $("#deployMeta");
 const deployComponents = $("#deployComponents");
 const deployLogs = $("#deployLogs");
-const btnScaleMinus = $("#btnScaleMinus");
-const btnScalePlus = $("#btnScalePlus");
-const btnScaleApply = $("#btnScaleApply");
-const scaleCountInput = $("#scaleCount");
+const serviceScale = $("#serviceScale");
 const scaleMsg = $("#scaleMsg");
 
 // --- State ---
@@ -235,30 +230,6 @@ btnDeployNew.addEventListener("click", async () => {
   }
 });
 
-// --- Quick Deploy ---
-btnQuickDeploy.addEventListener("click", async () => {
-  if (!selectedBuildId) return;
-  btnQuickDeploy.disabled = true;
-  btnQuickDeploy.textContent = "Deploying...";
-  showMsg(quickMsg, "Deploying selected build...");
-
-  try {
-    const res = await fetch(`${API}/api/deploy`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ build_id: selectedBuildId, pod_count: 1, machine_count: 1 }),
-    });
-    if (!res.ok) throw new Error(await res.text());
-    const data = await res.json();
-    showMsg(quickMsg, `Deployed! App ID: ${data.app_id}`, "grn");
-    setAppUrl(data.orchestrator_api || data.main_url || "");
-  } catch (err) {
-    showMsg(quickMsg, `Deploy failed: ${err.message}`, "red");
-  } finally {
-    btnQuickDeploy.disabled = false;
-    btnQuickDeploy.textContent = "Deploy Selected Build";
-  }
-});
 
 // --- Pod Topology ---
 function updatePodTopology() {
@@ -323,7 +294,6 @@ async function loadDeployments() {
         e.stopPropagation();
         selectedBuildId = btn.dataset.select;
         btn.outerHTML = `<span class="badge badge-grn">selected</span>`;
-        btnQuickDeploy.disabled = false;
         if (selectedBuildId) loadDeploymentDetails(selectedBuildId);
       });
     });
@@ -343,6 +313,7 @@ async function loadDeploymentDetails(buildId) {
   selectedDeployment = buildId;
   deployMeta.textContent = "Loading deployment details...";
   deployComponents.innerHTML = "";
+  serviceScale.innerHTML = "";
   deployLogs.textContent = "Loading logs...";
 
   try {
@@ -361,9 +332,68 @@ async function loadDeploymentDetails(buildId) {
         return `<div class="pod-svc">
           <span class="pod-svc-l">${c.id}</span>
           <span class="pod-rows">pod container</span>
-          <span class="badge badge-muted">scaling disabled</span>
+          <span class="badge badge-muted">single per pod</span>
         </div>`;
-      }).join("") + "<div class=\"text-muted\" style=\"margin-top:6px\">Per-component scaling is disabled in pod-container mode.</div>";
+      }).join("") + "<div class=\"text-muted\" style=\"margin-top:6px\">Per-component scaling is managed across pods.</div>";
+    }
+
+    if (!isActive) {
+      serviceScale.innerHTML = "<div class=\"text-muted\">Service scaling is available only for the active deployment.</div>";
+    } else {
+      const statusRes = await fetch(`${API}/api/status`);
+      const statusData = statusRes.ok ? await statusRes.json() : {};
+      const podAssignments = statusData.pod_assignments || [];
+      const podCount = podAssignments.length || 1;
+      const counts = {};
+      podAssignments.forEach((pod) => {
+        (pod.services || []).forEach((svc) => {
+          const id = svc.component_id;
+          if (!id) return;
+          counts[id] = (counts[id] || 0) + 1;
+        });
+      });
+
+      serviceScale.innerHTML = comps.map((c) => {
+        const count = counts[c.id] || 0;
+        const scalable = !c.expose_http;
+        const canRemove = count > podCount;
+        const btn = scalable
+          ? `<div class="btns">
+              <button class="btn btn-sm btn-sm-g" data-scale="${c.id}" data-count="${count}" data-dir="up">+ Add</button>
+              <button class="btn btn-sm btn-sm-r" data-scale="${c.id}" data-count="${count}" data-dir="down" ${canRemove ? "" : "disabled"}>- Remove</button>
+            </div>`
+          : `<span class="badge badge-muted">fixed</span>`;
+        return `<div class="pod-svc">
+          <span class="pod-svc-l">${c.id}</span>
+          <span class="pod-rows">instances: ${count}</span>
+          ${btn}
+        </div>`;
+      }).join("");
+
+      serviceScale.querySelectorAll("[data-scale]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const componentId = btn.dataset.scale;
+          const current = parseInt(btn.dataset.count, 10) || 0;
+          const direction = btn.dataset.dir || "up";
+          const target = direction === "down" ? Math.max(podCount, current - 1) : current + 1;
+          btn.disabled = true;
+          showMsg(scaleMsg, `Scaling ${componentId} to ${target}...`);
+          try {
+            const res = await fetch(`${API}/api/scale`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ component_id: componentId, replicas: target }),
+            });
+            if (!res.ok) throw new Error(await res.text());
+            showMsg(scaleMsg, `Scaled ${componentId} to ${target}.`, "grn");
+            loadDeploymentDetails(buildId);
+            loadStatus();
+          } catch (err) {
+            showMsg(scaleMsg, `Scale failed: ${err.message}`, "red");
+            btn.disabled = false;
+          }
+        });
+      });
     }
 
     if (isActive) {
@@ -378,41 +408,12 @@ async function loadDeploymentDetails(buildId) {
       deployLogs.textContent = "Logs are available only for the active deployment.";
     }
 
-    btnScaleApply.disabled = !isActive;
-    scaleCountInput.value = data.active ? (data.pod_count || 1) : scaleCountInput.value;
+    // scaling controls updated above
   } catch (err) {
     deployMeta.textContent = "Failed to load deployment details.";
     deployLogs.textContent = "";
   }
 }
-
-btnScaleMinus.addEventListener("click", () => {
-  const v = parseInt(scaleCountInput.value) || 1;
-  if (v > 1) scaleCountInput.value = v - 1;
-});
-btnScalePlus.addEventListener("click", () => {
-  const v = parseInt(scaleCountInput.value) || 1;
-  if (v < 20) scaleCountInput.value = v + 1;
-});
-btnScaleApply.addEventListener("click", async () => {
-  const target = parseInt(scaleCountInput.value) || 1;
-  btnScaleApply.disabled = true;
-  showMsg(scaleMsg, `Scaling pods to ${target}...`);
-  try {
-    const res = await fetch(`${API}/api/scale`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pod_count: target }),
-    });
-    if (!res.ok) throw new Error(await res.text());
-    showMsg(scaleMsg, `Scaled to ${target} pods.`, "grn");
-    loadStatus();
-  } catch (err) {
-    showMsg(scaleMsg, `Scale failed: ${err.message}`, "red");
-  } finally {
-    btnScaleApply.disabled = false;
-  }
-});
 
 // --- Status ---
 async function loadStatus() {

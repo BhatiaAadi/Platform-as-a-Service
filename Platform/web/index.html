@@ -72,12 +72,6 @@
         <div class="text-muted" id="podTopo" style="margin-top:10px">Deploy an app to see pod assignments.</div>
       </div>
 
-      <div class="card">
-        <h2 class="card-title">Quick Deploy</h2>
-        <p class="card-desc">Also deploy the currently selected build from the Deployments tab.</p>
-        <button class="btn btn-sm btn-primary" id="btnQuickDeploy" disabled>Deploy Selected Build</button>
-        <div class="msg" id="quickMsg"></div>
-      </div>
 
       <div class="card">
         <h2 class="card-title">Deployed App URL</h2>
@@ -113,13 +107,8 @@
             <div id="deployComponents" class="detail-components"></div>
           </div>
           <div class="detail-col">
-            <h3 class="detail-title">Scale Pods</h3>
-            <div class="scale-controls">
-              <button class="btn btn-sm" id="btnScaleMinus">−</button>
-              <input type="number" id="scaleCount" value="1" min="1" max="20" class="input" style="width:70px;text-align:center"/>
-              <button class="btn btn-sm" id="btnScalePlus">+</button>
-              <button class="btn btn-sm btn-primary" id="btnScaleApply">Apply</button>
-            </div>
+            <h3 class="detail-title">Scale Services</h3>
+            <div id="serviceScale" class="detail-components"></div>
             <div class="msg" id="scaleMsg"></div>
 
             <h3 class="detail-title" style="margin-top:14px">Logs (Active Only)</h3>

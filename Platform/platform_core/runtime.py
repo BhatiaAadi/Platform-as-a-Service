@@ -62,6 +62,8 @@ def _make_pod_entrypoint(
     lines = [
         "#!/bin/sh",
         "set -e",
+        "PID_DIR=\"/app/.platform/pids\"",
+        "mkdir -p \"$PID_DIR\"",
         "pids=\"\"",
     ]
 
@@ -76,11 +78,91 @@ def _make_pod_entrypoint(
         cmd = shlex.quote(str(comp.get("command", "")))
         label = shlex.quote(str(comp.get("id", "component")))
         lines.append(f"echo \"starting {label}\"")
-        lines.append(f"env {env_blob} sh -c {cmd} &")
+        lines.append(f"env {env_blob} sh -c {cmd} >/proc/1/fd/1 2>/proc/1/fd/2 &")
+        lines.append(f"echo $! >> \"$PID_DIR/{comp['id']}.txt\"")
         lines.append("pids=\"$pids $!\"")
 
     lines.append("wait $pids")
     lines.append("")
+    return "\n".join(lines)
+
+
+def _make_pod_supervisor(
+    components: list[dict[str, Any]],
+    ports: dict[str, str],
+    entrypoint_id: str,
+) -> str:
+    """Create a simple start/stop helper for scaling inside a pod."""
+    http_components = [comp for comp in components if bool(comp.get("expose_http"))]
+    base_port_raw = ports.get(entrypoint_id, "")
+    try:
+        base_port = int(base_port_raw) if base_port_raw else 8000
+    except (TypeError, ValueError):
+        base_port = 8000
+
+    http_ports: dict[str, int] = {}
+    for index, comp in enumerate(http_components):
+        http_ports[comp["id"]] = base_port + index
+
+    lines = [
+        "#!/bin/sh",
+        "set -e",
+        "ACTION=\"$1\"",
+        "COMP=\"$2\"",
+        "PID_DIR=\"/app/.platform/pids\"",
+        "mkdir -p \"$PID_DIR\"",
+        "case \"$COMP\" in",
+    ]
+
+    for comp in components:
+        comp_id = str(comp.get("id", "component"))
+        env_map: dict[str, Any] = {"CONFIG_PATH": "/app/config.yaml"}
+        env_map.update(comp.get("env", {}) if isinstance(comp.get("env"), dict) else {})
+        if comp_id in http_ports:
+            env_map["PORT"] = str(http_ports[comp_id])
+        pid_file = f"$PID_DIR/{comp_id}.txt"
+        cmd = str(comp.get("command", "")).strip()
+        lines.append(f"  {comp_id})")
+        lines.append(f"    PID_FILE=\"{pid_file}\"")
+        for key, value in env_map.items():
+            lines.append(f"    export {key}={_shell_env_value(value)}")
+        lines.append(f"    CMD=\"{cmd.replace('"', '\\"')}\"")
+        lines.append("    ;;")
+
+    lines.extend(
+        [
+            "  *)",
+            "    echo \"unknown component: $COMP\"",
+            "    exit 1",
+            "    ;;",
+            "esac",
+            "case \"$ACTION\" in",
+            "  start)",
+            "    sh -c \"$CMD\" >/proc/1/fd/1 2>/proc/1/fd/2 &",
+            "    echo $! >> \"$PID_FILE\"",
+            "    ;;",
+            "  stop)",
+            "    if [ ! -f \"$PID_FILE\" ]; then",
+            "      echo \"no pid file for $COMP\"",
+            "      exit 0",
+            "    fi",
+            "    PID=$(tail -n 1 \"$PID_FILE\" | tr -d '\\n' || true)",
+            "    if [ -z \"$PID\" ]; then",
+            "      echo \"no pids for $COMP\"",
+            "      exit 0",
+            "    fi",
+            "    kill \"$PID\" 2>/dev/null || true",
+            "    sed -i -e '$d' \"$PID_FILE\" 2>/dev/null || true",
+            "    ;;",
+            "  *)",
+            "    echo \"usage: pod_supervisor.sh <start|stop> <component_id>\"",
+            "    exit 1",
+            "    ;;",
+            "esac",
+            "",
+        ]
+    )
+
     return "\n".join(lines)
 
 
@@ -232,6 +314,7 @@ def _make_dockerfile(app_root: Path, config: dict[str, Any]) -> str:
         "RUN pip install --no-cache-dir -r /app/requirements.txt\n\n"
         "COPY . /app\n"
         "RUN if [ -f /app/.platform/pod_entrypoint.sh ]; then chmod +x /app/.platform/pod_entrypoint.sh; fi\n"
+        "RUN if [ -f /app/.platform/pod_supervisor.sh ]; then chmod +x /app/.platform/pod_supervisor.sh; fi\n"
         "EXPOSE 8000\n"
         f"CMD {cmd_json}\n"
     )
@@ -267,6 +350,13 @@ def prepare_runtime_files(
         encoding="utf-8",
     )
     entrypoint_path.chmod(0o755)
+
+    supervisor_path = platform_dir / "pod_supervisor.sh"
+    supervisor_path.write_text(
+        _make_pod_supervisor(components, ports, entrypoint_id),
+        encoding="utf-8",
+    )
+    supervisor_path.chmod(0o755)
 
     dockerfile_content = _make_dockerfile(app_root, config)
     dockerfile_path = runtime_root / "Dockerfile"
