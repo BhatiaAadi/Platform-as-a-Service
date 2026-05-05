@@ -35,9 +35,6 @@ def _collect_host_env(components: list[dict[str, Any]]) -> set[str]:
     return names
 
 
-import shlex
-from typing import Any
-
 def _shell_env_value(value: Any) -> str:
     text = str(value)
     if "${" in text:

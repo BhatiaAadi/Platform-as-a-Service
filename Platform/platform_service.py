@@ -391,7 +391,15 @@ async def status() -> dict[str, Any]:
             dispatcher.get("entrypoint")
             or f"http://localhost:{active['entrypoint_port']}{active['entrypoint_path']}"
         )
-        payload["pod_assignments"] = active.get("pod_assignments", [])
+        pod_assignments = active.get("pod_assignments", [])
+        for pod in pod_assignments:
+            service_name = str(pod.get("services", [{}])[0].get("service_name", ""))
+            if not service_name:
+                service_name = f"pod-{int(pod.get('index', 0)) + 1}"
+            status = state_map.get(service_name, "unknown")
+            for svc in pod.get("services", []):
+                svc["status"] = status
+        payload["pod_assignments"] = pod_assignments
         payload["app_lifecycle"] = active.get("app_lifecycle", {})
 
     return payload
@@ -504,6 +512,25 @@ async def deployments() -> dict[str, Any]:
             }
             for item in items
         ]
+    }
+
+
+@app.get("/api/deployments/{build_id}")
+async def deployment_details(build_id: str) -> dict[str, Any]:
+    artifact = load_build_artifact(build_id=build_id, deployment_id=None)
+    active = load_active()
+    is_active = bool(active and str(active.get("build_id", "")) == str(artifact.get("build_id", "")))
+    pod_count = len(active.get("pod_assignments", [])) if is_active and active else 0
+    return {
+        "build_id": str(artifact.get("build_id", "")),
+        "deployment_id": str(artifact.get("deployment_id", "")),
+        "app_id": str(artifact.get("app_id", "app")),
+        "entrypoint_id": str(artifact.get("entrypoint_id", "orchestrator")),
+        "entrypoint_path": str(artifact.get("entrypoint_path", "/")),
+        "components": list(artifact.get("components", [])),
+        "ports": dict(artifact.get("ports", {})),
+        "active": is_active,
+        "pod_count": pod_count,
     }
 
 

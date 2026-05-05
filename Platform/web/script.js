@@ -26,12 +26,22 @@ const noDeploy = $("#noDeploy");
 const eventsBox = $("#eventsBox");
 const instancesBox = $("#instancesBox");
 const logsBox = $("#logsBox");
+const deployDetails = $("#deployDetails");
+const deployMeta = $("#deployMeta");
+const deployComponents = $("#deployComponents");
+const deployLogs = $("#deployLogs");
+const btnScaleMinus = $("#btnScaleMinus");
+const btnScalePlus = $("#btnScalePlus");
+const btnScaleApply = $("#btnScaleApply");
+const scaleCountInput = $("#scaleCount");
+const scaleMsg = $("#scaleMsg");
 
 // --- State ---
 let currentDeployment = null;
 let currentBuild = null;
 let currentComponents = [];
 let selectedBuildId = null;
+let selectedDeployment = null;
 
 // --- Tabs ---
 tabBtns.forEach((btn) => {
@@ -84,6 +94,16 @@ function showMsg(el, text, color = "") {
   setTimeout(() => { el.textContent = ""; el.style.color = "var(--text-d)"; }, 8000);
 }
 
+function setAppUrl(url) {
+  if (!url) {
+    appUrl.textContent = "n/a";
+    appUrl.classList.add("text-muted");
+    return;
+  }
+  appUrl.innerHTML = `<a href="${url}" target="_blank" rel="noreferrer">${url}</a>`;
+  appUrl.classList.remove("text-muted");
+}
+
 // --- Pod Count ---
 btnPodMinus.addEventListener("click", () => {
   const v = parseInt(podCountInput.value) || 1;
@@ -115,6 +135,7 @@ btnInspect.addEventListener("click", async () => {
     btnBuild.disabled = false;
   } catch (err) {
     showMsg(deployMsg, `Inspect failed: ${err.message}`, "red");
+  } finally {
     btnInspect.disabled = false;
     btnInspect.textContent = "Inspect";
   }
@@ -173,6 +194,7 @@ btnBuild.addEventListener("click", async () => {
     updatePodTopology();
   } catch (err) {
     showMsg(deployMsg, `Build failed: ${err.message}`, "red");
+  } finally {
     btnBuild.disabled = false;
     btnBuild.textContent = "Build";
   }
@@ -202,12 +224,12 @@ btnDeployNew.addEventListener("click", async () => {
     if (!res.ok) throw new Error(await res.text());
     const data = await res.json();
     showMsg(deployMsg, `Deployed! App ID: ${data.app_id}`, "grn");
-    appUrl.textContent = data.orchestrator_api || data.main_url || "n/a";
-    appUrl.style.color = "var(--accent)";
+    setAppUrl(data.orchestrator_api || data.main_url || "");
     updatePodTopology();
     loadStatus();
   } catch (err) {
     showMsg(deployMsg, `Deploy failed: ${err.message}`, "red");
+  } finally {
     btnDeployNew.disabled = false;
     btnDeployNew.textContent = "Deploy";
   }
@@ -229,10 +251,10 @@ btnQuickDeploy.addEventListener("click", async () => {
     if (!res.ok) throw new Error(await res.text());
     const data = await res.json();
     showMsg(quickMsg, `Deployed! App ID: ${data.app_id}`, "grn");
-    appUrl.textContent = data.orchestrator_api || data.main_url || "n/a";
-    appUrl.style.color = "var(--accent)";
+    setAppUrl(data.orchestrator_api || data.main_url || "");
   } catch (err) {
     showMsg(quickMsg, `Deploy failed: ${err.message}`, "red");
+  } finally {
     btnQuickDeploy.disabled = false;
     btnQuickDeploy.textContent = "Deploy Selected Build";
   }
@@ -247,8 +269,7 @@ function updatePodTopology() {
   for (let i = 0; i < podCount; i++) {
     html += `<div class="pod-card"><div class="pod-name">pod-${i + 1}</div>`;
     currentComponents.forEach((c) => {
-      const svc = c.service_name || c.id;
-      const podSvc = podCount > 1 ? `${svc}-pod${i + 1}` : svc;
+      const podSvc = `pod-${i + 1}`;
       html += `<div class="pod-svc"><span class="pod-svc-l">${c.id}</span><span class="pod-rows">${podSvc}</span></div>`;
     });
     html += `</div>`;
@@ -288,14 +309,22 @@ async function loadDeployments() {
       </tr>`;
     }).join("");
 
+    deployTable.querySelectorAll("tr.deploy-row").forEach((row, index) => {
+      row.dataset.buildId = items[index].build_id;
+      row.addEventListener("click", () => {
+        const buildId = row.dataset.buildId;
+        if (buildId) loadDeploymentDetails(buildId);
+      });
+    });
+
     // Wire up buttons
     deployTable.querySelectorAll("[data-select]").forEach((btn) => {
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
         selectedBuildId = btn.dataset.select;
-        btn.parentElement.querySelector("button").textContent = "selected";
-        btn.parentElement.querySelector("button").className = "badge badge-grn";
+        btn.outerHTML = `<span class="badge badge-grn">selected</span>`;
         btnQuickDeploy.disabled = false;
+        if (selectedBuildId) loadDeploymentDetails(selectedBuildId);
       });
     });
     deployTable.querySelectorAll("[data-deploy]").forEach((btn) => {
@@ -308,6 +337,82 @@ async function loadDeployments() {
     console.error("Failed to load deployments:", err);
   }
 }
+
+async function loadDeploymentDetails(buildId) {
+  if (!buildId) return;
+  selectedDeployment = buildId;
+  deployMeta.textContent = "Loading deployment details...";
+  deployComponents.innerHTML = "";
+  deployLogs.textContent = "Loading logs...";
+
+  try {
+    const res = await fetch(`${API}/api/deployments/${buildId}`);
+    if (!res.ok) throw new Error(await res.text());
+    const data = await res.json();
+    const isActive = Boolean(data.active);
+
+    deployMeta.textContent = `${data.app_id} • ${data.build_id.slice(0, 12)} • ${isActive ? "Active" : "Built"}`;
+
+    const comps = data.components || [];
+    if (!comps.length) {
+      deployComponents.innerHTML = "<div class=\"text-muted\">No component metadata available.</div>";
+    } else {
+      deployComponents.innerHTML = comps.map((c) => {
+        return `<div class="pod-svc">
+          <span class="pod-svc-l">${c.id}</span>
+          <span class="pod-rows">pod container</span>
+          <span class="badge badge-muted">scaling disabled</span>
+        </div>`;
+      }).join("") + "<div class=\"text-muted\" style=\"margin-top:6px\">Per-component scaling is disabled in pod-container mode.</div>";
+    }
+
+    if (isActive) {
+      const logRes = await fetch(`${API}/api/logs`);
+      if (logRes.ok) {
+        const logData = await logRes.json();
+        deployLogs.textContent = logData.lines.join("\n") || "No logs yet.";
+      } else {
+        deployLogs.textContent = "Failed to load logs.";
+      }
+    } else {
+      deployLogs.textContent = "Logs are available only for the active deployment.";
+    }
+
+    btnScaleApply.disabled = !isActive;
+    scaleCountInput.value = data.active ? (data.pod_count || 1) : scaleCountInput.value;
+  } catch (err) {
+    deployMeta.textContent = "Failed to load deployment details.";
+    deployLogs.textContent = "";
+  }
+}
+
+btnScaleMinus.addEventListener("click", () => {
+  const v = parseInt(scaleCountInput.value) || 1;
+  if (v > 1) scaleCountInput.value = v - 1;
+});
+btnScalePlus.addEventListener("click", () => {
+  const v = parseInt(scaleCountInput.value) || 1;
+  if (v < 20) scaleCountInput.value = v + 1;
+});
+btnScaleApply.addEventListener("click", async () => {
+  const target = parseInt(scaleCountInput.value) || 1;
+  btnScaleApply.disabled = true;
+  showMsg(scaleMsg, `Scaling pods to ${target}...`);
+  try {
+    const res = await fetch(`${API}/api/scale`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pod_count: target }),
+    });
+    if (!res.ok) throw new Error(await res.text());
+    showMsg(scaleMsg, `Scaled to ${target} pods.`, "grn");
+    loadStatus();
+  } catch (err) {
+    showMsg(scaleMsg, `Scale failed: ${err.message}`, "red");
+  } finally {
+    btnScaleApply.disabled = false;
+  }
+});
 
 // --- Status ---
 async function loadStatus() {
@@ -335,9 +440,11 @@ async function loadStatus() {
       podAssignments.forEach((pod) => {
         podHtml += `<div class='pod-card'><div class='pod-name'>${pod.id}</div>`;
         pod.services.forEach((svc) => {
-          const statusBadge = svc.status === "running"
-            ? `<span class="badge badge-grn">${svc.status}</span>`
-            : `<span class="badge badge-amber">${svc.status || "pending"}</span>`;
+          const statusText = String(svc.status || "pending");
+          const isRunning = statusText.toLowerCase().startsWith("running");
+          const statusBadge = isRunning
+            ? `<span class="badge badge-grn">${statusText}</span>`
+            : `<span class="badge badge-amber">${statusText}</span>`;
           podHtml += `<div class='pod-svc'><span class='pod-svc-l'>${svc.component_id}</span><span class='pod-rows'>${svc.service_name}</span>${statusBadge}</div>`;
         });
         podHtml += `</div>`;
@@ -348,9 +455,10 @@ async function loadStatus() {
       // Fallback: show instances table if no pod assignments
       let instHtml = "<table><thead><tr><th>ID</th><th>Label</th><th>Group</th><th>Service</th><th>Status</th><th>Replicas</th></tr></thead><tbody>";
       instances.forEach((i) => {
-        const statusBadge = i.status === "running"
-          ? `<span class="badge badge-grn">${i.status}</span>`
-          : `<span class="badge badge-red">${i.status || "unknown"}</span>`;
+        const statusText = String(i.status || "unknown");
+        const statusBadge = statusText.toLowerCase().startsWith("running")
+          ? `<span class="badge badge-grn">${statusText}</span>`
+          : `<span class="badge badge-red">${statusText}</span>`;
         instHtml += `<tr>
           <td class="mono-link">${i.id}</td>
           <td>${i.label || ""}</td>
@@ -367,8 +475,8 @@ async function loadStatus() {
     }
 
     // URLs
-    if (data.main_url) appUrl.textContent = data.main_url;
-    if (data.orchestrator_api) appUrl.textContent = data.orchestrator_api;
+    if (data.orchestrator_api) setAppUrl(data.orchestrator_api);
+    else if (data.main_url) setAppUrl(data.main_url);
 
     // Logs
     if (data.current) {

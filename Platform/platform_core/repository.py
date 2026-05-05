@@ -89,12 +89,22 @@ def load_build_artifact(build_id: str | None, deployment_id: str | None) -> dict
 def list_build_artifacts(limit: int = 50) -> list[dict[str, Any]]:
     client, db, _ = mongo_handles()
     try:
-        docs = list(db.artifacts.find({}, {"_id": 1, "build_id": 1, "deployment_id": 1, "app_id": 1, "pod_assignments": 1}).sort("_id", DESCENDING).limit(limit))
+        docs = list(
+            db.artifacts.find(
+                {},
+                {"_id": 1, "build_id": 1, "deployment_id": 1, "app_id": 1, "pod_assignments": 1},
+            )
+            .sort("_id", DESCENDING)
+            .limit(limit)
+        )
         return [
             {
                 "build_id": str(doc.get("build_id", "")),
                 "deployment_id": str(doc.get("deployment_id", "")),
                 "app_id": str(doc.get("app_id", "app")),
+                "created_at": int(doc["_id"].generation_time.timestamp())
+                if isinstance(doc.get("_id"), ObjectId)
+                else None,
             }
             for doc in docs
         ]

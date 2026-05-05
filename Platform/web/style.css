@@ -113,6 +113,15 @@ select.input option{background:var(--surface);color:var(--text)}
 .full{width:100%}
 hr.divider{border:none;border-top:1px solid var(--border);margin:8px 0}
 
+/* DEPLOY DETAILS */
+.deploy-details{margin-top:18px}
+.detail-grid{display:flex;gap:16px;flex-wrap:wrap}
+.detail-col{flex:1;min-width:260px}
+.detail-title{font-size:13px;font-weight:600;margin-bottom:8px}
+.detail-components{margin-top:8px}
+.detail-meta{margin-bottom:8px}
+.scale-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+
 /* POD */
 .pod-card{background:rgba(29,161,242,.03);border:1px solid var(--border);border-radius:8px;padding:14px;margin-top:10px}
 .pod-name{font-weight:600;font-size:13px;margin-bottom:12px;font-family:var(--mono)}
