@@ -30,6 +30,7 @@ def store_build_artifact(
     entrypoint_path: str,
     components: list[dict[str, Any]],
     ports: dict[str, str],
+    pod_components: list[list[str]],
     image_tags: dict[str, str],
     deploy_compose: str,
     log_file: Path,
@@ -60,6 +61,7 @@ def store_build_artifact(
                 "entrypoint_path": entrypoint_path,
                 "components": components,
                 "ports": ports,
+                "pod_components": pod_components,
                 "compose_deploy": deploy_compose,
                 "images": images,
             }
@@ -92,7 +94,7 @@ def list_build_artifacts(limit: int = 50) -> list[dict[str, Any]]:
         docs = list(
             db.artifacts.find(
                 {},
-                {"_id": 1, "build_id": 1, "deployment_id": 1, "app_id": 1, "pod_assignments": 1},
+                {"_id": 1, "build_id": 1, "deployment_id": 1, "app_id": 1},
             )
             .sort("_id", DESCENDING)
             .limit(limit)

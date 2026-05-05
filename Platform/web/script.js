@@ -27,6 +27,7 @@ const logsBox = $("#logsBox");
 const deployDetails = $("#deployDetails");
 const deployMeta = $("#deployMeta");
 const deployComponents = $("#deployComponents");
+const deployPodTopo = $("#deployPodTopo");
 const deployLogs = $("#deployLogs");
 const serviceScale = $("#serviceScale");
 const scaleMsg = $("#scaleMsg");
@@ -234,17 +235,33 @@ btnDeployNew.addEventListener("click", async () => {
 // --- Pod Topology ---
 function updatePodTopology() {
   if (!currentComponents.length) return;
-  const podCount = parseInt(podCountInput.value) || 1;
+  const podCount = Math.max(1, parseInt(podCountInput.value, 10) || 1);
+  const pods = Array.from({ length: podCount }, () => []);
+
+  currentComponents.forEach((c) => {
+    let target = 0;
+    let min = pods[0].length;
+    for (let i = 1; i < pods.length; i++) {
+      if (pods[i].length < min) {
+        min = pods[i].length;
+        target = i;
+      }
+    }
+    pods[target].push(c.id);
+  });
 
   let html = "";
-  for (let i = 0; i < podCount; i++) {
-    html += `<div class="pod-card"><div class="pod-name">pod-${i + 1}</div>`;
-    currentComponents.forEach((c) => {
-      const podSvc = `pod-${i + 1}`;
-      html += `<div class="pod-svc"><span class="pod-svc-l">${c.id}</span><span class="pod-rows">${podSvc}</span></div>`;
-    });
+  pods.forEach((items, index) => {
+    html += `<div class="pod-card"><div class="pod-name">pod-${index + 1}</div>`;
+    if (!items.length) {
+      html += `<div class="pod-svc"><span class="pod-svc-l">(empty)</span><span class="pod-rows">pod-${index + 1}</span></div>`;
+    } else {
+      items.forEach((id) => {
+        html += `<div class="pod-svc"><span class="pod-svc-l">${id}</span><span class="pod-rows">pod-${index + 1}</span></div>`;
+      });
+    }
     html += `</div>`;
-  }
+  });
   podTopo.innerHTML = html;
 }
 
@@ -313,6 +330,7 @@ async function loadDeploymentDetails(buildId) {
   selectedDeployment = buildId;
   deployMeta.textContent = "Loading deployment details...";
   deployComponents.innerHTML = "";
+  deployPodTopo.innerHTML = "";
   serviceScale.innerHTML = "";
   deployLogs.textContent = "Loading logs...";
 
@@ -339,11 +357,11 @@ async function loadDeploymentDetails(buildId) {
 
     if (!isActive) {
       serviceScale.innerHTML = "<div class=\"text-muted\">Service scaling is available only for the active deployment.</div>";
+      deployPodTopo.innerHTML = "<div class=\"text-muted\">Pod topology is available only for the active deployment.</div>";
     } else {
       const statusRes = await fetch(`${API}/api/status`);
       const statusData = statusRes.ok ? await statusRes.json() : {};
       const podAssignments = statusData.pod_assignments || [];
-      const podCount = podAssignments.length || 1;
       const counts = {};
       podAssignments.forEach((pod) => {
         (pod.services || []).forEach((svc) => {
@@ -353,19 +371,26 @@ async function loadDeploymentDetails(buildId) {
         });
       });
 
+      deployPodTopo.innerHTML = podAssignments.length
+        ? podAssignments.map((pod) => {
+            const items = (pod.services || []).map((svc) => svc.component_id).join(", ") || "(empty)";
+            return `<div class=\"pod-svc\"><span class=\"pod-svc-l\">${pod.id}</span><span class=\"pod-rows\">${items}</span></div>`;
+          }).join("")
+        : "<div class=\"text-muted\">No pod assignments available.</div>";
+
       serviceScale.innerHTML = comps.map((c) => {
         const count = counts[c.id] || 0;
         const scalable = !c.expose_http;
-        const canRemove = count > podCount;
+        const canRemove = count > 0;
         const btn = scalable
-          ? `<div class="btns">
-              <button class="btn btn-sm btn-sm-g" data-scale="${c.id}" data-count="${count}" data-dir="up">+ Add</button>
-              <button class="btn btn-sm btn-sm-r" data-scale="${c.id}" data-count="${count}" data-dir="down" ${canRemove ? "" : "disabled"}>- Remove</button>
+          ? `<div class=\"btns\">
+              <button class=\"btn btn-sm btn-sm-g\" data-scale=\"${c.id}\" data-count=\"${count}\" data-dir=\"up\">+ Add</button>
+              <button class=\"btn btn-sm btn-sm-r\" data-scale=\"${c.id}\" data-count=\"${count}\" data-dir=\"down\" ${canRemove ? "" : "disabled"}>- Remove</button>
             </div>`
-          : `<span class="badge badge-muted">fixed</span>`;
-        return `<div class="pod-svc">
-          <span class="pod-svc-l">${c.id}</span>
-          <span class="pod-rows">instances: ${count}</span>
+          : `<span class=\"badge badge-muted\">fixed</span>`;
+        return `<div class=\"pod-svc\">
+          <span class=\"pod-svc-l\">${c.id}</span>
+          <span class=\"pod-rows\">instances: ${count}</span>
           ${btn}
         </div>`;
       }).join("");
@@ -375,7 +400,7 @@ async function loadDeploymentDetails(buildId) {
           const componentId = btn.dataset.scale;
           const current = parseInt(btn.dataset.count, 10) || 0;
           const direction = btn.dataset.dir || "up";
-          const target = direction === "down" ? Math.max(podCount, current - 1) : current + 1;
+          const target = direction === "down" ? Math.max(0, current - 1) : current + 1;
           btn.disabled = true;
           showMsg(scaleMsg, `Scaling ${componentId} to ${target}...`);
           try {
@@ -385,7 +410,10 @@ async function loadDeploymentDetails(buildId) {
               body: JSON.stringify({ component_id: componentId, replicas: target }),
             });
             if (!res.ok) throw new Error(await res.text());
-            showMsg(scaleMsg, `Scaled ${componentId} to ${target}.`, "grn");
+            const payload = await res.json();
+            const lastEvent = (payload.events || [])[payload.events.length - 1];
+            const suffix = lastEvent && lastEvent.pod ? ` on ${lastEvent.pod}` : "";
+            showMsg(scaleMsg, `Scaled ${componentId} to ${target}${suffix}.`, "grn");
             loadDeploymentDetails(buildId);
             loadStatus();
           } catch (err) {
@@ -395,20 +423,6 @@ async function loadDeploymentDetails(buildId) {
         });
       });
     }
-
-    if (isActive) {
-      const logRes = await fetch(`${API}/api/logs`);
-      if (logRes.ok) {
-        const logData = await logRes.json();
-        deployLogs.textContent = logData.lines.join("\n") || "No logs yet.";
-      } else {
-        deployLogs.textContent = "Failed to load logs.";
-      }
-    } else {
-      deployLogs.textContent = "Logs are available only for the active deployment.";
-    }
-
-    // scaling controls updated above
   } catch (err) {
     deployMeta.textContent = "Failed to load deployment details.";
     deployLogs.textContent = "";
@@ -494,6 +508,8 @@ async function loadStatus() {
 
 // --- Polling ---
 setInterval(() => {
-  const activeTab = $(".tab.active");
-  if (activeTab && activeTab.id === "tab-status") loadStatus();
+  const activeTab = document.querySelector(".tab.active");
+  if (activeTab?.id === "tab-status") {
+    loadStatus();
+  }
 }, 5000);

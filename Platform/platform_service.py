@@ -30,12 +30,7 @@ from platform_core.repository import (
     restore_images_from_artifact,
     store_build_artifact,
 )
-from platform_core.runtime import (
-    compose_logs,
-    compose_ps,
-    compose_ps_replica_counts,
-    prepare_runtime_files,
-)
+from platform_core.runtime import compose_logs, compose_ps, prepare_runtime_files
 from platform_core.state_store import (
     append_status,
     clear_current,
@@ -59,6 +54,15 @@ def _safe_project_token(value: str) -> str:
 def _platform_base_url() -> str:
     port = int(os.getenv("PORT", "8080"))
     return f"http://localhost:{port}"
+
+
+def _count_component_instances(pod_assignments: list[dict[str, Any]], component_id: str) -> int:
+    return sum(
+        1
+        for pod in pod_assignments
+        for svc in pod.get("services", [])
+        if svc.get("component_id") == component_id
+    )
 
 
 @app.get("/")
@@ -157,7 +161,7 @@ async def build(payload: dict[str, Any]) -> dict[str, Any]:
     if pod_count < 1:
         pod_count = 1
 
-    runtime_root, build_compose, deploy_compose, image_tags, specs = prepare_runtime_files(
+    runtime_root, build_compose, deploy_compose, image_tags, specs, pod_components = prepare_runtime_files(
         deployment_id,
         app_root,
         ports,
@@ -192,6 +196,7 @@ async def build(payload: dict[str, Any]) -> dict[str, Any]:
         entrypoint_path=entrypoint_path,
         components=components,
         ports=ports,
+        pod_components=pod_components,
         image_tags=image_tags,
         deploy_compose=deploy_compose.read_text(encoding="utf-8"),
         log_file=log_file,
@@ -305,14 +310,14 @@ async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
     clear_current()
 
     state_map = compose_ps(project_name, runtime_root, compose_file)
-    replica_map = compose_ps_replica_counts(project_name, runtime_root, compose_file)
     pod_service_name = "pod-1"
     deployed_instances = []
+    pod_assignments = lifecycle_result.get("pod_assignments", [])
     for item in components:
         service_name = pod_service_name
         host_port = ports.get(item["id"], "")
         expose_http = bool(item.get("expose_http"))
-        replica_info = replica_map.get(service_name, {"running": 0, "total": 0, "states": []})
+        instance_count = _count_component_instances(pod_assignments, item["id"])
         deployed_instances.append(
             {
                 "id": item["id"],
@@ -322,8 +327,8 @@ async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
                 "host_port": host_port,
                 "url": f"http://localhost:{host_port}" if expose_http and host_port else "",
                 "status": state_map.get(service_name, "unknown"),
-                "replicas": int(replica_info.get("total", 0)),
-                "running_replicas": int(replica_info.get("running", 0)),
+                "replicas": instance_count,
+                "running_replicas": instance_count,
             }
         )
 
@@ -363,14 +368,14 @@ async def status() -> dict[str, Any]:
         components = active.get("components", [])
         ports = active.get("ports", {})
         state_map = compose_ps(project_name, runtime_root, compose_file)
-        replica_map = compose_ps_replica_counts(project_name, runtime_root, compose_file)
         pod_service_name = "pod-1"
         instances = []
+        pod_assignments = active.get("pod_assignments", [])
         for item in components:
             service_name = pod_service_name
             host_port = ports.get(item["id"], "")
             expose_http = bool(item.get("expose_http"))
-            replica_info = replica_map.get(service_name, {"running": 0, "total": 0, "states": []})
+            instance_count = _count_component_instances(pod_assignments, item["id"])
             instances.append(
                 {
                     "id": item["id"],
@@ -380,8 +385,8 @@ async def status() -> dict[str, Any]:
                     "host_port": host_port,
                     "url": f"http://localhost:{host_port}" if expose_http and host_port else "",
                     "status": state_map.get(service_name, "unknown"),
-                    "replicas": int(replica_info.get("total", 0)),
-                    "running_replicas": int(replica_info.get("running", 0)),
+                    "replicas": instance_count,
+                    "running_replicas": instance_count,
                 }
             )
         payload["instances"] = instances
@@ -520,7 +525,6 @@ async def deployment_details(build_id: str) -> dict[str, Any]:
     artifact = load_build_artifact(build_id=build_id, deployment_id=None)
     active = load_active()
     is_active = bool(active and str(active.get("build_id", "")) == str(artifact.get("build_id", "")))
-    pod_count = len(active.get("pod_assignments", [])) if is_active and active else 0
     return {
         "build_id": str(artifact.get("build_id", "")),
         "deployment_id": str(artifact.get("deployment_id", "")),
@@ -530,7 +534,6 @@ async def deployment_details(build_id: str) -> dict[str, Any]:
         "components": list(artifact.get("components", [])),
         "ports": dict(artifact.get("ports", {})),
         "active": is_active,
-        "pod_count": pod_count,
     }
 
 
@@ -554,8 +557,8 @@ async def scale(payload: dict[str, Any]) -> dict[str, Any]:
         replicas = int(replicas_raw)
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail="replicas must be an integer") from exc
-    if replicas < 1:
-        raise HTTPException(status_code=400, detail="replicas must be >= 1")
+    if replicas < 0:
+        raise HTTPException(status_code=400, detail="replicas must be >= 0")
 
     components = active.get("components", [])
     component = next((item for item in components if item.get("id") == component_id), None)
@@ -581,16 +584,7 @@ async def scale(payload: dict[str, Any]) -> dict[str, Any]:
 
     desired = replicas
     existing = current_count()
-    min_replicas = len(pod_assignments)
-    if desired < min_replicas:
-        raise HTTPException(
-            status_code=400,
-            detail=f"replicas must be >= {min_replicas} (one per pod)",
-        )
 
-        cmd = str(component.get("command", "")).strip()
-        if not cmd:
-            raise HTTPException(status_code=400, detail="component command is missing")
 
     scale_events: list[dict[str, Any]] = []
     while existing < desired:
@@ -632,7 +626,7 @@ async def scale(payload: dict[str, Any]) -> dict[str, Any]:
         count_in_pod = sum(
             1 for svc in target_pod.get("services", []) if svc.get("component_id") == component_id
         )
-        if count_in_pod <= 1:
+        if count_in_pod == 0:
             break
 
         run_compose(

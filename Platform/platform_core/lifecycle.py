@@ -115,6 +115,7 @@ class MasterLifecycleManager:
         self,
         components: list[dict[str, Any]],
         pod_count: int,
+        pod_components: list[list[str]] | None = None,
     ) -> list[dict[str, Any]]:
         pods = []
         for pod_idx in range(pod_count):
@@ -124,13 +125,27 @@ class MasterLifecycleManager:
                 "services": [],
             })
 
-        for comp in components:
+        component_ids = {str(comp.get("id", "unknown")) for comp in components}
+        if pod_components:
             for pod_idx in range(pod_count):
-                svc_name = f"pod-{pod_idx + 1}"
-                pods[pod_idx]["services"].append({
+                for comp_id in pod_components[pod_idx] if pod_idx < len(pod_components) else []:
+                    if comp_id not in component_ids:
+                        continue
+                    svc_name = f"pod-{pod_idx + 1}"
+                    pods[pod_idx]["services"].append({
+                        "component_id": comp_id,
+                        "service_name": svc_name,
+                        "pod_index": pod_idx,
+                        "status": "pending",
+                    })
+        else:
+            for comp in components:
+                target_idx = min(range(pod_count), key=lambda idx: len(pods[idx]["services"]))
+                svc_name = f"pod-{target_idx + 1}"
+                pods[target_idx]["services"].append({
                     "component_id": comp.get("id", "unknown"),
                     "service_name": svc_name,
-                    "pod_index": pod_idx,
+                    "pod_index": target_idx,
                     "status": "pending",
                 })
 
@@ -164,6 +179,7 @@ class MasterLifecycleManager:
         assignments = self._assign_pod_workloads(
             components=list(artifact.get("components", [])),
             pod_count=pod_count,
+            pod_components=artifact.get("pod_components"),
         )
 
         self._server.start_system_services(
@@ -171,6 +187,14 @@ class MasterLifecycleManager:
             project_name=project_name,
             compose_file=compose_file,
             log_file=log_file,
+        )
+        self._reconcile_pod_runtime_assignments(
+            runtime_root=runtime_root,
+            project_name=project_name,
+            compose_file=compose_file,
+            log_file=log_file,
+            assignments=assignments,
+            components=list(artifact.get("components", [])),
         )
 
         entrypoint_id = str(artifact.get("entrypoint_id", "orchestrator"))
@@ -191,6 +215,54 @@ class MasterLifecycleManager:
             "pod_assignments": assignments,
             "app_state": app_state,
         }
+
+    def _reconcile_pod_runtime_assignments(
+        self,
+        runtime_root: Path,
+        project_name: str,
+        compose_file: Path,
+        log_file: Path,
+        assignments: list[dict[str, Any]],
+        components: list[dict[str, Any]],
+    ) -> None:
+        component_ids = [str(comp.get("id", "")).strip() for comp in components]
+        component_ids = [comp_id for comp_id in component_ids if comp_id]
+        if not component_ids:
+            return
+
+        self._append_status("pod_runtime_reconcile_start", f"components={len(component_ids)}")
+        for pod in assignments:
+            pod_index = int(pod.get("index", 0))
+            service_name = f"pod-{pod_index + 1}"
+            assigned = {
+                str(svc.get("component_id", "")).strip()
+                for svc in pod.get("services", [])
+                if str(svc.get("component_id", "")).strip()
+            }
+            unassigned = [comp_id for comp_id in component_ids if comp_id not in assigned]
+            for component_id in unassigned:
+                try:
+                    run_compose(
+                        runtime_root,
+                        project_name,
+                        [
+                            "exec",
+                            "-T",
+                            service_name,
+                            "sh",
+                            "/app/.platform/pod_supervisor.sh",
+                            "stop",
+                            component_id,
+                        ],
+                        log_file,
+                        compose_file,
+                    )
+                except HTTPException:
+                    self._append_status(
+                        "pod_runtime_reconcile_skip",
+                        f"{service_name}:{component_id}",
+                    )
+        self._append_status("pod_runtime_reconcile_complete", f"pods={len(assignments)}")
 
     def _verify_repository_ready(self, artifact: dict[str, Any]) -> None:
         required = [

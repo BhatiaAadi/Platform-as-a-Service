@@ -64,22 +64,27 @@ def _make_pod_entrypoint(
         "set -e",
         "PID_DIR=\"/app/.platform/pids\"",
         "mkdir -p \"$PID_DIR\"",
+        "POD_COMPONENTS=\"${POD_COMPONENTS:-}\"",
         "pids=\"\"",
     ]
 
     for comp in components:
+        comp_id = str(comp.get("id", "component"))
         env_map: dict[str, Any] = {"CONFIG_PATH": "/app/config.yaml"}
         env_map.update(comp.get("env", {}) if isinstance(comp.get("env"), dict) else {})
-        if comp["id"] in http_ports:
-            env_map["PORT"] = str(http_ports[comp["id"]])
+        if comp_id in http_ports:
+            env_map["PORT"] = str(http_ports[comp_id])
 
         env_parts = [f"{key}={_shell_env_value(value)}" for key, value in env_map.items()]
         env_blob = " ".join(env_parts)
         cmd = shlex.quote(str(comp.get("command", "")))
-        label = shlex.quote(str(comp.get("id", "component")))
+        label = shlex.quote(comp_id)
+        lines.append(
+            f"if [ -n \"$POD_COMPONENTS\" ]; then case \",${{POD_COMPONENTS}},\" in *\",{comp_id},\"*) ;; *) continue ;; esac; fi"
+        )
         lines.append(f"echo \"starting {label}\"")
         lines.append(f"env {env_blob} sh -c {cmd} >/proc/1/fd/1 2>/proc/1/fd/2 &")
-        lines.append(f"echo $! >> \"$PID_DIR/{comp['id']}.txt\"")
+        lines.append(f"echo $! >> \"$PID_DIR/{comp_id}.txt\"")
         lines.append("pids=\"$pids $!\"")
 
     lines.append("wait $pids")
@@ -126,7 +131,8 @@ def _make_pod_supervisor(
         lines.append(f"    PID_FILE=\"{pid_file}\"")
         for key, value in env_map.items():
             lines.append(f"    export {key}={_shell_env_value(value)}")
-        lines.append(f"    CMD=\"{cmd.replace('"', '\\"')}\"")
+        escaped_cmd = cmd.replace('"', '\\"')
+        lines.append(f'    CMD="{escaped_cmd}"')
         lines.append("    ;;")
 
     lines.extend(
@@ -139,7 +145,9 @@ def _make_pod_supervisor(
             "case \"$ACTION\" in",
             "  start)",
             "    sh -c \"$CMD\" >/proc/1/fd/1 2>/proc/1/fd/2 &",
-            "    echo $! >> \"$PID_FILE\"",
+            "    PID=$!",
+            "    echo $PID >> \"$PID_FILE\"",
+            "    echo \"started $COMP pid=$PID\"",
             "    ;;",
             "  stop)",
             "    if [ ! -f \"$PID_FILE\" ]; then",
@@ -152,6 +160,7 @@ def _make_pod_supervisor(
             "      exit 0",
             "    fi",
             "    kill \"$PID\" 2>/dev/null || true",
+            "    echo \"stopped $COMP pid=$PID\"",
             "    sed -i -e '$d' \"$PID_FILE\" 2>/dev/null || true",
             "    ;;",
             "  *)",
@@ -166,9 +175,21 @@ def _make_pod_supervisor(
     return "\n".join(lines)
 
 
+def _assign_components_to_pods(
+    components: list[dict[str, Any]],
+    pod_count: int,
+) -> list[list[str]]:
+    pods: list[list[str]] = [[] for _ in range(max(1, pod_count))]
+    for comp in components:
+        target_index = min(range(len(pods)), key=lambda idx: len(pods[idx]))
+        pods[target_index].append(str(comp.get("id", "component")))
+    return pods
+
+
 def compose_service_specs(
     components: list[dict[str, Any]],
     ports: dict[str, str],
+    pod_components: list[list[str]],
     pod_count: int = 1,
 ) -> list[dict[str, Any]]:
     """Build Docker Compose service specs dynamically from the component list.
@@ -198,6 +219,9 @@ def compose_service_specs(
 
     for pod_idx in range(pod_count):
         service_name = f"pod-{pod_idx + 1}"
+        pod_list = pod_components[pod_idx] if pod_idx < len(pod_components) else []
+        pod_component_str = ",".join(pod_list)
+        pod_env = {**env, "POD_COMPONENTS": pod_component_str}
         specs.append(
             {
                 "id": service_name,
@@ -206,7 +230,7 @@ def compose_service_specs(
                 "command": "/app/.platform/pod_entrypoint.sh",
                 "port": port,
                 "expose_http": expose_http,
-                "env": env,
+                "env": pod_env,
                 "depends_on": depends_on,
             }
         )
@@ -327,7 +351,7 @@ def prepare_runtime_files(
     components: list[dict[str, Any]],
     config: dict[str, Any],
     pod_count: int = 1,
-) -> tuple[Path, Path, Path, dict[str, str], list[dict[str, Any]]]:
+) -> tuple[Path, Path, Path, dict[str, str], list[dict[str, Any]], list[list[str]]]:
     """Generate all runtime artefacts (Dockerfile, compose files) for a deployment.
 
     Everything is driven by the component list and the raw config — no
@@ -363,7 +387,8 @@ def prepare_runtime_files(
     dockerfile_path.write_text(dockerfile_content, encoding="utf-8")
 
     app_id = config.get("app", {}).get("app_id", deployment_id)
-    specs = compose_service_specs(components, ports, pod_count)
+    pod_components = _assign_components_to_pods(components, pod_count)
+    specs = compose_service_specs(components, ports, pod_components, pod_count)
     image_tags = {
         spec["service"]: f"{app_id}/{deployment_id}-{spec['service']}:latest"
         for spec in specs
@@ -394,7 +419,7 @@ def prepare_runtime_files(
     build_compose_path.write_text(build_compose, encoding="utf-8")
     deploy_compose_path.write_text(deploy_compose, encoding="utf-8")
 
-    return runtime_root, build_compose_path, deploy_compose_path, image_tags, specs
+    return runtime_root, build_compose_path, deploy_compose_path, image_tags, specs, pod_components
 
 
 def compose_ps(project_name: str, app_root: Path, compose_file: Path) -> dict[str, str]:
@@ -436,57 +461,6 @@ def compose_ps(project_name: str, app_root: Path, compose_file: Path) -> dict[st
         if service:
             status_by_service[service] = state
     return status_by_service
-
-
-def compose_ps_replica_counts(
-    project_name: str,
-    app_root: Path,
-    compose_file: Path,
-) -> dict[str, dict[str, Any]]:
-    result = subprocess.run(
-        [
-            "docker",
-            "compose",
-            "-f",
-            str(compose_file),
-            "--project-name",
-            project_name,
-            "ps",
-            "--format",
-            "json",
-        ],
-        cwd=str(app_root),
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        return {}
-
-    raw = (result.stdout or "").strip()
-    if not raw:
-        return {}
-
-    try:
-        if raw.startswith("["):
-            rows = json.loads(raw)
-        else:
-            rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
-    except json.JSONDecodeError:
-        return {}
-
-    summary: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        service = row.get("Service") or row.get("service") or ""
-        state = str(row.get("State") or row.get("state") or "unknown")
-        if not service:
-            continue
-        bucket = summary.setdefault(service, {"total": 0, "running": 0, "states": []})
-        bucket["total"] += 1
-        bucket["states"].append(state)
-        if state.lower().startswith("running"):
-            bucket["running"] += 1
-
-    return summary
 
 
 def compose_logs(project_name: str, app_root: Path, compose_file: Path, tail: int = 200) -> list[str]:
