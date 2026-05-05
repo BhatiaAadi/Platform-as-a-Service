@@ -100,6 +100,58 @@ function setAppUrl(url) {
   appUrl.classList.remove("text-muted");
 }
 
+function buildPodReplicaRows(podAssignments) {
+  const replicaCursor = {};
+  const rows = [];
+  (podAssignments || []).forEach((pod) => {
+    const podId = pod.id || `pod-${(pod.index || 0) + 1}`;
+    const services = Array.isArray(pod.services) ? pod.services : [];
+    if (!services.length) {
+      rows.push({
+        podId,
+        componentId: "(empty)",
+        replicaLabel: "-",
+        serviceName: podId,
+        status: "pending",
+      });
+      return;
+    }
+    services.forEach((svc) => {
+      const componentId = String(svc.component_id || "unknown");
+      replicaCursor[componentId] = (replicaCursor[componentId] || 0) + 1;
+      rows.push({
+        podId,
+        componentId,
+        replicaLabel: `${componentId} #${replicaCursor[componentId]}`,
+        serviceName: String(svc.service_name || podId),
+        status: String(svc.status || "pending"),
+      });
+    });
+  });
+  return rows;
+}
+
+function renderPodTopologyTable(podAssignments) {
+  const rows = buildPodReplicaRows(podAssignments);
+  if (!rows.length) return "<div class=\"text-muted\">No pod assignments available.</div>";
+  let html = "<table><thead><tr><th>Pod</th><th>Component</th><th>Replica</th><th>Container</th><th>Status</th></tr></thead><tbody>";
+  rows.forEach((row) => {
+    const isRunning = row.status.toLowerCase().startsWith("running");
+    const badge = isRunning
+      ? `<span class=\"badge badge-grn\">${row.status}</span>`
+      : `<span class=\"badge badge-amber\">${row.status}</span>`;
+    html += `<tr>
+      <td class=\"mono-link\">${row.podId}</td>
+      <td class=\"mono-link\">${row.componentId}</td>
+      <td class=\"mono-link\">${row.replicaLabel}</td>
+      <td class=\"mono-link\">${row.serviceName}</td>
+      <td>${badge}</td>
+    </tr>`;
+  });
+  html += "</tbody></table>";
+  return html;
+}
+
 // --- Pod Count ---
 btnPodMinus.addEventListener("click", () => {
   const v = parseInt(podCountInput.value) || 1;
@@ -371,12 +423,7 @@ async function loadDeploymentDetails(buildId) {
         });
       });
 
-      deployPodTopo.innerHTML = podAssignments.length
-        ? podAssignments.map((pod) => {
-            const items = (pod.services || []).map((svc) => svc.component_id).join(", ") || "(empty)";
-            return `<div class=\"pod-svc\"><span class=\"pod-svc-l\">${pod.id}</span><span class=\"pod-rows\">${items}</span></div>`;
-          }).join("")
-        : "<div class=\"text-muted\">No pod assignments available.</div>";
+      deployPodTopo.innerHTML = renderPodTopologyTable(podAssignments);
 
       serviceScale.innerHTML = comps.map((c) => {
         const count = counts[c.id] || 0;
@@ -451,20 +498,7 @@ async function loadStatus() {
     const instances = data.instances || [];
     let podHtml = "";
     if (podAssignments.length) {
-      podHtml = "<div class='pod-assignments'>";
-      podAssignments.forEach((pod) => {
-        podHtml += `<div class='pod-card'><div class='pod-name'>${pod.id}</div>`;
-        pod.services.forEach((svc) => {
-          const statusText = String(svc.status || "pending");
-          const isRunning = statusText.toLowerCase().startsWith("running");
-          const statusBadge = isRunning
-            ? `<span class="badge badge-grn">${statusText}</span>`
-            : `<span class="badge badge-amber">${statusText}</span>`;
-          podHtml += `<div class='pod-svc'><span class='pod-svc-l'>${svc.component_id}</span><span class='pod-rows'>${svc.service_name}</span>${statusBadge}</div>`;
-        });
-        podHtml += `</div>`;
-      });
-      podHtml += "</div>";
+      podHtml = renderPodTopologyTable(podAssignments);
       instancesBox.innerHTML = podHtml;
     } else if (instances.length) {
       // Fallback: show instances table if no pod assignments
