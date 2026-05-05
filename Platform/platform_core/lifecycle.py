@@ -111,6 +111,35 @@ class MasterLifecycleManager:
         self._server = ServerLifecycleManager(append_status=append_status)
         self._app = AppLifecycleManager(append_status=append_status)
 
+    def _assign_pod_workloads(
+        self,
+        components: list[dict[str, Any]],
+        pod_count: int,
+    ) -> list[dict[str, Any]]:
+        pods = []
+        for pod_idx in range(pod_count):
+            pods.append({
+                "id": f"pod-{pod_idx + 1}",
+                "index": pod_idx,
+                "services": [],
+            })
+
+        for comp in components:
+            for pod_idx in range(pod_count):
+                svc_name = f"pod-{pod_idx + 1}"
+                pods[pod_idx]["services"].append({
+                    "component_id": comp.get("id", "unknown"),
+                    "service_name": svc_name,
+                    "pod_index": pod_idx,
+                    "status": "pending",
+                })
+
+        summary = "; ".join(
+            f"{pod['id']}={len(pod['services'])} services" for pod in pods
+        )
+        self._append_status("pod_topology", summary)
+        return pods
+
     def bootstrap(
         self,
         artifact: dict[str, Any],
@@ -118,7 +147,7 @@ class MasterLifecycleManager:
         project_name: str,
         compose_file: Path,
         log_file: Path,
-        machine_count: int = 1,
+        pod_count: int = 1,
     ) -> dict[str, Any]:
         self._append_status("master_bootstrap_started", project_name)
         self._verify_repository_ready(artifact)
@@ -132,9 +161,9 @@ class MasterLifecycleManager:
             compose_text=compose_text,
         )
 
-        assignments = self._assign_machine_workloads(
+        assignments = self._assign_pod_workloads(
             components=list(artifact.get("components", [])),
-            machine_count=machine_count,
+            pod_count=pod_count,
         )
 
         self._server.start_system_services(
@@ -159,7 +188,7 @@ class MasterLifecycleManager:
         self._append_status("master_bootstrap_complete", project_name)
         return {
             "communication_service_started": comm_started,
-            "machine_assignments": assignments,
+            "pod_assignments": assignments,
             "app_state": app_state,
         }
 
@@ -180,29 +209,6 @@ class MasterLifecycleManager:
                 detail=f"Build artifact is incomplete; missing: {', '.join(missing)}",
             )
         self._append_status("repo_verified", str(artifact.get("build_id", "unknown")))
-
-    def _assign_machine_workloads(
-        self,
-        components: list[dict[str, Any]],
-        machine_count: int,
-    ) -> list[dict[str, Any]]:
-        slot_count = max(1, int(machine_count))
-        slots = [
-            {
-                "machine": f"machine-{index + 1}",
-                "components": [],
-            }
-            for index in range(slot_count)
-        ]
-        for index, component in enumerate(components):
-            target = slots[index % slot_count]
-            target["components"].append(str(component.get("id", "unknown")))
-
-        summary = "; ".join(
-            f"{slot['machine']}={','.join(slot['components']) or 'none'}" for slot in slots
-        )
-        self._append_status("machine_work_assigned", summary)
-        return slots
 
 
 class RequestDispatcher:

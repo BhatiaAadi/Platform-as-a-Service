@@ -67,6 +67,18 @@ async def index() -> FileResponse:
     return FileResponse(web_root)
 
 
+@app.get("/style.css")
+async def style_css() -> FileResponse:
+    web_root = Path(__file__).resolve().parent / "web" / "style.css"
+    return FileResponse(web_root, media_type="text/css")
+
+
+@app.get("/script.js")
+async def script_js() -> FileResponse:
+    web_root = Path(__file__).resolve().parent / "web" / "script.js"
+    return FileResponse(web_root, media_type="application/javascript")
+
+
 @app.post("/api/inspect")
 async def inspect_app(file: UploadFile = File(...)) -> dict[str, Any]:
     if not file.filename.endswith(".zip"):
@@ -137,12 +149,21 @@ async def build(payload: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="ports must be an object when provided")
     ports = validate_ports(requested_ports, components)
 
+    pod_count = payload.get("pod_count", 1)
+    try:
+        pod_count = int(pod_count)
+    except (TypeError, ValueError):
+        pod_count = 1
+    if pod_count < 1:
+        pod_count = 1
+
     runtime_root, build_compose, deploy_compose, image_tags, specs = prepare_runtime_files(
         deployment_id,
         app_root,
         ports,
         components,
         config,
+        pod_count,
     )
 
     build_id = os.urandom(6).hex()
@@ -216,17 +237,17 @@ async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
     restore_images_from_artifact(artifact, log_file, append_status)
 
     lifecycle = MasterLifecycleManager(append_status=append_status)
-    machine_count_raw = payload.get("machine_count", 1)
+    pod_count = payload.get("pod_count", 1)
     try:
-        machine_count = int(machine_count_raw)
+        pod_count = int(pod_count)
     except (TypeError, ValueError) as exc:
-        raise HTTPException(status_code=400, detail="machine_count must be an integer") from exc
-    if machine_count < 1:
-        raise HTTPException(status_code=400, detail="machine_count must be >= 1")
+        raise HTTPException(status_code=400, detail="pod_count must be an integer") from exc
+    if pod_count < 1:
+        raise HTTPException(status_code=400, detail="pod_count must be >= 1")
 
     append_status(
         "master_system_start",
-        f"project={project_name} machine_count={machine_count}",
+        f"project={project_name} pod_count={pod_count}",
     )
     lifecycle_result = lifecycle.bootstrap(
         artifact=artifact,
@@ -234,21 +255,26 @@ async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
         project_name=project_name,
         compose_file=compose_file,
         log_file=log_file,
-        machine_count=machine_count,
+        pod_count=pod_count,
     )
 
     components = artifact["components"]
     ports = artifact["ports"]
     entrypoint_id = artifact["entrypoint_id"]
     entrypoint_path = artifact["entrypoint_path"]
-    entrypoint_port = ports.get(entrypoint_id)
-    if not entrypoint_port:
+    entrypoint_port_raw = ports.get(entrypoint_id)
+    if not entrypoint_port_raw:
         raise HTTPException(status_code=400, detail="Entrypoint must expose HTTP with a host port")
+    try:
+        entrypoint_port = int(entrypoint_port_raw)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="Entrypoint host port must be an integer") from exc
 
     normalized_entrypoint_path = str(entrypoint_path)
     if not normalized_entrypoint_path.startswith("/"):
         normalized_entrypoint_path = f"/{normalized_entrypoint_path}"
 
+    # Host port is only exposed for pod 1; keep dispatcher on that entrypoint.
     backends = [f"http://localhost:{entrypoint_port}"]
     dispatcher_root = f"{_platform_base_url()}/api/dispatch"
     dispatcher_entrypoint = f"{dispatcher_root}{normalized_entrypoint_path}"
@@ -263,7 +289,7 @@ async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
             "entrypoint_id": entrypoint_id,
             "entrypoint_path": normalized_entrypoint_path,
             "entrypoint_port": entrypoint_port,
-            "machine_assignments": lifecycle_result.get("machine_assignments", []),
+            "pod_assignments": lifecycle_result.get("pod_assignments", []),
             "app_lifecycle": lifecycle_result.get("app_state", {}),
             "dispatcher": {
                 "strategy": "round_robin",
@@ -280,9 +306,10 @@ async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
 
     state_map = compose_ps(project_name, runtime_root, compose_file)
     replica_map = compose_ps_replica_counts(project_name, runtime_root, compose_file)
+    pod_service_name = "pod-1"
     deployed_instances = []
     for item in components:
-        service_name = item.get("service_name", item["id"])
+        service_name = pod_service_name
         host_port = ports.get(item["id"], "")
         expose_http = bool(item.get("expose_http"))
         replica_info = replica_map.get(service_name, {"running": 0, "total": 0, "states": []})
@@ -313,7 +340,7 @@ async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
         "project_name": project_name,
         "main_url": main_url,
         "orchestrator_api": orchestrator_url,
-        "machine_assignments": lifecycle_result.get("machine_assignments", []),
+        "pod_assignments": lifecycle_result.get("pod_assignments", []),
         "instances": deployed_instances,
     }
 
@@ -337,9 +364,10 @@ async def status() -> dict[str, Any]:
         ports = active.get("ports", {})
         state_map = compose_ps(project_name, runtime_root, compose_file)
         replica_map = compose_ps_replica_counts(project_name, runtime_root, compose_file)
+        pod_service_name = "pod-1"
         instances = []
         for item in components:
-            service_name = item.get("service_name", item["id"])
+            service_name = pod_service_name
             host_port = ports.get(item["id"], "")
             expose_http = bool(item.get("expose_http"))
             replica_info = replica_map.get(service_name, {"running": 0, "total": 0, "states": []})
@@ -363,7 +391,7 @@ async def status() -> dict[str, Any]:
             dispatcher.get("entrypoint")
             or f"http://localhost:{active['entrypoint_port']}{active['entrypoint_path']}"
         )
-        payload["machine_assignments"] = active.get("machine_assignments", [])
+        payload["pod_assignments"] = active.get("pod_assignments", [])
         payload["app_lifecycle"] = active.get("app_lifecycle", {})
 
     return payload
@@ -480,59 +508,89 @@ async def deployments() -> dict[str, Any]:
 
 
 @app.post("/api/scale")
-async def scale_component(payload: dict[str, Any]) -> dict[str, Any]:
+async def scale(payload: dict[str, Any]) -> dict[str, Any]:
     active = load_active()
     if not active:
         raise HTTPException(status_code=400, detail="No active deployment to scale")
 
-    component_id = str(payload.get("component_id", "")).strip()
-    if not component_id:
-        raise HTTPException(status_code=400, detail="component_id is required")
-
-    replicas_raw = payload.get("replicas")
-    try:
-        replicas = int(replicas_raw)
-    except (TypeError, ValueError) as exc:
-        raise HTTPException(status_code=400, detail="replicas must be an integer") from exc
-    if replicas < 1:
-        raise HTTPException(status_code=400, detail="replicas must be >= 1")
-
-    components = active.get("components", [])
-    component = next((item for item in components if item.get("id") == component_id), None)
-    if not component:
-        raise HTTPException(status_code=404, detail=f"Unknown component_id: {component_id}")
-    if bool(component.get("expose_http")):
-        raise HTTPException(
-            status_code=400,
-            detail="HTTP-exposed entrypoint components cannot be scaled with host-bound ports",
-        )
-
     runtime_root = Path(active["runtime_root"])
     compose_file = Path(active.get("compose_file", str(runtime_root / "docker-compose.deploy.yml")))
     project_name = active["project_name"]
-    service_name = str(component.get("service_name") or component_id)
     log_file = Path(active.get("log_file", LOGS_DIR / "scale.log"))
 
-    append_status("scale_started", f"{component_id} -> {replicas}")
-    run_compose(
-        runtime_root,
-        project_name,
-        ["up", "-d", "--scale", f"{service_name}={replicas}", service_name],
-        log_file,
-        compose_file,
-    )
-    append_status("scale_complete", f"{component_id} -> {replicas}")
+    # Pod scaling (Task 2): pod_count param scales all pods to N containers
+    new_pod_count = payload.get("pod_count")
+    if new_pod_count is not None:
+        try:
+            new_pod_count = int(new_pod_count)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="pod_count must be an integer") from exc
+        if new_pod_count < 1:
+            raise HTTPException(status_code=400, detail="pod_count must be >= 1")
 
-    state_map = compose_ps(project_name, runtime_root, compose_file)
-    replica_map = compose_ps_replica_counts(project_name, runtime_root, compose_file)
-    replica_info = replica_map.get(service_name, {"running": 0, "total": 0, "states": []})
-    return {
-        "component_id": component_id,
-        "service": service_name,
-        "status": state_map.get(service_name, "unknown"),
-        "replicas": int(replica_info.get("total", 0)),
-        "running_replicas": int(replica_info.get("running", 0)),
-    }
+        old_pod_count = len(active.get("pod_assignments", []))
+        ports = active.get("ports", {})
+        entrypoint_id = active.get("entrypoint_id")
+        entrypoint_port = ports.get(entrypoint_id, "")
+
+        # Bring up or tear down each pod
+        # Note: compose file is static (all pod services pre-generated at build time).
+        # Scaling toggles pods on/off rather than regenerating the compose file.
+        if new_pod_count > old_pod_count:
+            for pod_idx in range(old_pod_count, new_pod_count):
+                pod_num = pod_idx + 1
+                service_name = f"pod-{pod_num}"
+                run_compose(runtime_root, project_name, ["up", "-d", service_name], log_file, compose_file)
+        elif new_pod_count < old_pod_count:
+            for pod_idx in range(new_pod_count, old_pod_count):
+                pod_num = pod_idx + 1
+                service_name = f"pod-{pod_num}"
+                # Stop (not down) — containers are removed but compose file stays static
+                run_compose(runtime_root, project_name, ["stop", service_name], log_file, compose_file)
+
+        # Update backends for dispatcher (host port exists only for pod 1)
+        backends = [f"http://localhost:{entrypoint_port}"]
+
+        # Regenerate pod assignments with actual Docker status
+        state_map = compose_ps(project_name, runtime_root, compose_file)
+        new_pods = []
+        for pod_idx in range(new_pod_count):
+            new_pods.append({
+                "id": f"pod-{pod_idx + 1}",
+                "index": pod_idx,
+                "services": [],
+            })
+        components = active.get("components", [])
+        for comp in components:
+            for pod_idx in range(new_pod_count):
+                svc_name = f"pod-{pod_idx + 1}"
+                docker_status = state_map.get(svc_name, "unknown")
+                new_pods[pod_idx]["services"].append({
+                    "component_id": comp.get("id", "unknown"),
+                    "service_name": svc_name,
+                    "pod_index": pod_idx,
+                    "status": docker_status if docker_status else "pending",
+                })
+
+        save_active({
+            **active,
+            "pod_count": new_pod_count,
+            "pod_assignments": new_pods,
+            "dispatcher": {
+                **active.get("dispatcher", {}),
+                "backends": backends,
+            },
+        })
+
+        return {
+            "pod_count": new_pod_count,
+            "pods": new_pods,
+        }
+
+    raise HTTPException(
+        status_code=400,
+        detail="Per-component scaling is disabled in pod-container mode",
+    )
 
 
 def main() -> None:

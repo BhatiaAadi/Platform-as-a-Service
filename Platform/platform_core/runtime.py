@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import re
+import shlex
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -16,47 +18,117 @@ from .config import RUNTIME_DIR
 # Nothing here is hardcoded to any specific app.
 # ─────────────────────────────────────────────────────────────────────────────
 
+ENV_REF_PATTERN = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)\}")
+
+
+def _collect_host_env(components: list[dict[str, Any]]) -> set[str]:
+    names: set[str] = set()
+    for comp in components:
+        env_map = comp.get("env", {})
+        if not isinstance(env_map, dict):
+            continue
+        for value in env_map.values():
+            if not isinstance(value, str):
+                continue
+            for match in ENV_REF_PATTERN.findall(value):
+                names.add(match)
+    return names
+
+
+import shlex
+from typing import Any
+
+def _shell_env_value(value: Any) -> str:
+    text = str(value)
+    if "${" in text:
+        return "\"" + text.replace('"', '\\"') + "\""
+    return shlex.quote(text)
+
+
+def _make_pod_entrypoint(
+    components: list[dict[str, Any]],
+    ports: dict[str, str],
+    entrypoint_id: str,
+) -> str:
+    """Build a shell entrypoint that starts all component commands in one pod."""
+    http_components = [comp for comp in components if bool(comp.get("expose_http"))]
+    base_port_raw = ports.get(entrypoint_id, "")
+    try:
+        base_port = int(base_port_raw) if base_port_raw else 8000
+    except (TypeError, ValueError):
+        base_port = 8000
+
+    http_ports: dict[str, int] = {}
+    for index, comp in enumerate(http_components):
+        http_ports[comp["id"]] = base_port + index
+
+    lines = [
+        "#!/bin/sh",
+        "set -e",
+        "pids=\"\"",
+    ]
+
+    for comp in components:
+        env_map: dict[str, Any] = {"CONFIG_PATH": "/app/config.yaml"}
+        env_map.update(comp.get("env", {}) if isinstance(comp.get("env"), dict) else {})
+        if comp["id"] in http_ports:
+            env_map["PORT"] = str(http_ports[comp["id"]])
+
+        env_parts = [f"{key}={_shell_env_value(value)}" for key, value in env_map.items()]
+        env_blob = " ".join(env_parts)
+        cmd = shlex.quote(str(comp.get("command", "")))
+        label = shlex.quote(str(comp.get("id", "component")))
+        lines.append(f"echo \"starting {label}\"")
+        lines.append(f"env {env_blob} sh -c {cmd} &")
+        lines.append("pids=\"$pids $!\"")
+
+    lines.append("wait $pids")
+    lines.append("")
+    return "\n".join(lines)
+
+
 def compose_service_specs(
     components: list[dict[str, Any]],
     ports: dict[str, str],
+    pod_count: int = 1,
 ) -> list[dict[str, Any]]:
     """Build Docker Compose service specs dynamically from the component list.
 
-    Each component carries:
-      id           – unique identifier (e.g. "classify", "draft")
-      service_name – Docker service / hostname (e.g. "classify-agent")
-      command      – entrypoint command read from config.yaml components section
-      env          – extra env vars declared in config.yaml components section
-      depends_on   – list of service names this service depends on
-
-    The platform automatically injects CONFIG_PATH and PORT so the app code
-    never needs to hard-code those values.
+    Each pod is a cohesive unit containing ALL components grouped together.
+    When pod_count > 1, generates N pod services, each running all components
+    inside a single container.
     """
     specs = []
+    entrypoint_id = next((comp["id"] for comp in components if comp.get("expose_http")), "")
+    port = ports.get(entrypoint_id, "") if entrypoint_id else ""
+    expose_http = any(bool(comp.get("expose_http")) for comp in components)
+    component_service_names = {comp.get("service_name") for comp in components}
 
+    host_env = _collect_host_env(components)
+    env: dict[str, str] = {"CONFIG_PATH": "/app/config.yaml"}
+    for name in sorted(host_env):
+        env[name] = f"${{{name}}}"
+
+    depends_on: list[str] = []
     for comp in components:
-        cid = comp["id"]
-        expose_http = bool(comp.get("expose_http"))
-        port = ports.get(cid, "")
+        for dep in comp.get("depends_on", []):
+            if dep in component_service_names:
+                continue
+            if dep not in depends_on:
+                depends_on.append(dep)
 
-        # Start with platform-injected env vars
-        env: dict[str, str] = {
-            "CONFIG_PATH": "/app/config.yaml",
-        }
-        if expose_http and port:
-            env["PORT"] = str(port)
-        # Merge app-declared extra env vars from config.yaml[components][id][env]
-        env.update({k: str(v) for k, v in comp.get("env", {}).items()})
-
+    for pod_idx in range(pod_count):
+        service_name = f"pod-{pod_idx + 1}"
         specs.append(
             {
-                "id": cid,
-                "service": comp["service_name"],
-                "command": comp["command"],
+                "id": service_name,
+                "service": service_name,
+                "pod_index": pod_idx,
+                "command": "/app/.platform/pod_entrypoint.sh",
                 "port": port,
                 "expose_http": expose_http,
                 "env": env,
-                "depends_on": comp.get("depends_on", []),
+                "depends_on": depends_on,
             }
         )
     return specs
@@ -74,8 +146,14 @@ def render_compose(
 
     If kafka_config is provided (from config.yaml[kafka]), a Kafka service is
     appended automatically so the app's messaging bus is available.
+
+    Only the first pod of an HTTP-exposed service maps to a host port.
+    Kafka runs on pod 1 only (if app uses Kafka).
     """
     lines: list[str] = ["services:"]
+
+    # Track whether we've already added Kafka (only one instance)
+    kafka_added = False
 
     for spec in specs:
         service = spec["service"]
@@ -89,11 +167,15 @@ def render_compose(
         lines.append("    environment:")
         for key, value in spec["env"].items():
             lines.append(f"      {key}: \"{value}\"")
-        if spec.get("expose_http") and spec.get("port"):
+        serve_http = spec.get("expose_http")
+        port = str(spec.get("port", ""))
+        pod_idx = spec.get("pod_index", 0)
+        # Only first pod of an HTTP-exposed service maps to a host port
+        if serve_http and port and pod_idx == 0:
             lines.append("    ports:")
-            lines.append(f"      - \"{spec['port']}:{spec['port']}\"")
+            lines.append(f"      - \"{port}:{port}\"")
         dependencies = list(spec.get("depends_on", []))
-        if kafka_config and "kafka" not in dependencies:
+        if kafka_config and "kafka" not in dependencies and not kafka_added:
             dependencies.append("kafka")
         if dependencies:
             lines.append("    depends_on:")
@@ -101,8 +183,8 @@ def render_compose(
                 lines.append(f"      - {dep}")
         lines.append("")
 
-    # Append Kafka if the app uses it
-    if kafka_config:
+    # Append Kafka if the app uses it (only once, on pod 1)
+    if kafka_config and not kafka_added:
         bootstrap = kafka_config.get("bootstrap_servers", "kafka:9092")
         kafka_port = bootstrap.split(":")[-1] if ":" in bootstrap else "9092"
         lines.extend(
@@ -152,6 +234,7 @@ def _make_dockerfile(app_root: Path, config: dict[str, Any]) -> str:
         "COPY requirements.txt /app/requirements.txt\n"
         "RUN pip install --no-cache-dir -r /app/requirements.txt\n\n"
         "COPY . /app\n"
+        "RUN if [ -f /app/.platform/pod_entrypoint.sh ]; then chmod +x /app/.platform/pod_entrypoint.sh; fi\n"
         "EXPOSE 8000\n"
         f"CMD {cmd_json}\n"
     )
@@ -163,11 +246,13 @@ def prepare_runtime_files(
     ports: dict[str, str],
     components: list[dict[str, Any]],
     config: dict[str, Any],
+    pod_count: int = 1,
 ) -> tuple[Path, Path, Path, dict[str, str], list[dict[str, Any]]]:
     """Generate all runtime artefacts (Dockerfile, compose files) for a deployment.
 
     Everything is driven by the component list and the raw config — no
     InboxPilot-specific knowledge lives here.
+    When pod_count > 1, generates N containers per service for pod-based deployment.
     """
     requirements_path = app_root / "requirements.txt"
     if not requirements_path.exists():
@@ -176,12 +261,22 @@ def prepare_runtime_files(
     runtime_root = RUNTIME_DIR / deployment_id
     runtime_root.mkdir(parents=True, exist_ok=True)
 
+    entrypoint_id = str(config.get("app", {}).get("entrypoint", "orchestrator"))
+    platform_dir = app_root / ".platform"
+    platform_dir.mkdir(parents=True, exist_ok=True)
+    entrypoint_path = platform_dir / "pod_entrypoint.sh"
+    entrypoint_path.write_text(
+        _make_pod_entrypoint(components, ports, entrypoint_id),
+        encoding="utf-8",
+    )
+    entrypoint_path.chmod(0o755)
+
     dockerfile_content = _make_dockerfile(app_root, config)
     dockerfile_path = runtime_root / "Dockerfile"
     dockerfile_path.write_text(dockerfile_content, encoding="utf-8")
 
     app_id = config.get("app", {}).get("app_id", deployment_id)
-    specs = compose_service_specs(components, ports)
+    specs = compose_service_specs(components, ports, pod_count)
     image_tags = {
         spec["service"]: f"{app_id}/{deployment_id}-{spec['service']}:latest"
         for spec in specs

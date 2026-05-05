@@ -1,547 +1,136 @@
 <!DOCTYPE html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Agentic App Platform</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;600&display=swap"
-      rel="stylesheet"
-    />
-    <style>
-      :root {
-        --ink: #0f172a;
-        --muted: #475569;
-        --line: #e2e8f0;
-        --surface: #ffffff;
-        --accent: #0f766e;
-        --accent-soft: #ccfbf1;
-        --bg: linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%);
-      }
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+<title>InboxPilot Platform</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet"/>
+<link rel="stylesheet" href="style.css"/>
+</head>
+<body>
 
-      * {
-        box-sizing: border-box;
-      }
+<nav class="nav">
+  <div class="nav-brand">InboxPilot Platform</div>
+  <div class="nav-tabs">
+    <button class="nav-tab active" data-tab="overview">Deploy</button>
+    <button class="nav-tab" data-tab="deployments">Deployments</button>
+    <button class="nav-tab" data-tab="status">Status</button>
+  </div>
+</nav>
 
-      body {
-        margin: 0;
-        font-family: "Space Grotesk", sans-serif;
-        color: var(--ink);
-        background: var(--bg);
-        min-height: 100vh;
-      }
+<div class="container">
 
-      header {
-        padding: 32px 24px 0;
-        max-width: 1100px;
-        margin: 0 auto;
-      }
+  <!-- OVERVIEW TAB -->
+  <div id="tab-overview" class="tab active">
+    <div class="col">
 
-      h1 {
-        font-size: 32px;
-        margin: 0 0 8px;
-      }
+      <div class="card">
+        <div class="card-dots">
+          <span class="dot c-red"></span><span class="dot c-amber"></span><span class="dot c-grn"></span>
+        </div>
+        <h2 class="card-title" style="margin-top:20px">Deploy an App</h2>
+        <p class="card-desc">Upload a project zip, inspect components, build, and deploy.</p>
 
-      p {
-        margin: 0;
-        color: var(--muted);
-      }
+        <div class="form-group">
+          <label>Project Zip</label>
+          <div class="file-drop" id="fileDrop">
+            <span class="file-icon">&#9660;</span>
+            <span id="fileName">Drop a zip file here or click to upload</span>
+          </div>
+          <input type="file" id="zipFile" accept=".zip" hidden/>
+        </div>
 
-      .grid {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
-        gap: 24px;
-        padding: 24px;
-        max-width: 1100px;
-        margin: 0 auto 48px;
-      }
+        <div class="flex" style="gap:10px;flex-wrap:wrap">
+          <button class="btn btn-sm btn-primary" id="btnInspect">Inspect</button>
+          <button class="btn btn-sm btn-primary" id="btnBuild" disabled>Build</button>
+          <button class="btn btn-sm btn-primary" id="btnDeployNew" disabled>Deploy</button>
+        </div>
 
-      .card {
-        background: var(--surface);
-        border: 1px solid var(--line);
-        border-radius: 20px;
-        padding: 24px;
-        box-shadow: 0 20px 40px rgba(15, 23, 42, 0.08);
-      }
+        <div class="form-group" style="margin-top:14px">
+          <label>Pod Count</label>
+          <div class="flex" style="gap:8px">
+            <button class="btn btn-sm" id="btnPodMinus">−</button>
+            <input type="number" id="podCount" value="1" min="1" max="20" class="input" style="width:70px;text-align:center"/>
+            <button class="btn btn-sm" id="btnPodPlus">+</button>
+          </div>
+        </div>
 
-      .card h2 {
-        margin-top: 0;
-        font-size: 20px;
-      }
+        <div class="msg" id="deployMsg"></div>
 
-      .card h3 {
-        margin: 18px 0 8px;
-        font-size: 14px;
-        text-transform: uppercase;
-        letter-spacing: 0.08em;
-        color: var(--muted);
-      }
+        <div id="componentList"></div>
+      </div>
 
-      label {
-        display: block;
-        font-size: 13px;
-        color: var(--muted);
-        margin: 16px 0 8px;
-      }
+    </div>
 
-      input,
-      textarea {
-        width: 100%;
-        padding: 10px 12px;
-        border-radius: 12px;
-        border: 1px solid var(--line);
-        font-family: inherit;
-      }
+    <div class="col">
+      <div class="card">
+        <div class="card-dots">
+          <span class="dot c-red"></span><span class="dot c-amber"></span><span class="dot c-grn"></span>
+        </div>
+        <h2 class="card-title" style="margin-top:20px">Pod Topology</h2>
+        <div class="text-muted" id="podTopo" style="margin-top:10px">Deploy an app to see pod assignments.</div>
+      </div>
 
+      <div class="card">
+        <h2 class="card-title">Quick Deploy</h2>
+        <p class="card-desc">Also deploy the currently selected build from the Deployments tab.</p>
+        <button class="btn btn-sm btn-primary" id="btnQuickDeploy" disabled>Deploy Selected Build</button>
+        <div class="msg" id="quickMsg"></div>
+      </div>
 
-      button {
-        margin-top: 16px;
-        padding: 12px 18px;
-        border-radius: 999px;
-        border: none;
-        background: var(--accent);
-        color: white;
-        font-weight: 600;
-        cursor: pointer;
-      }
+      <div class="card">
+        <h2 class="card-title">Deployed App URL</h2>
+        <div id="appUrl" class="mono-link text-muted">n/a</div>
+      </div>
+    </div>
 
-      .status {
-        margin-top: 12px;
-        font-size: 13px;
-        color: var(--muted);
-        white-space: pre-wrap;
-        background: var(--accent-soft);
-        padding: 12px;
-        border-radius: 12px;
-      }
+  </div>
 
-      .log {
-        margin-top: 12px;
-        font-size: 12px;
-        color: var(--muted);
-        background: #0f172a;
-        color: #e2e8f0;
-        padding: 12px;
-        border-radius: 12px;
-        max-height: 220px;
-        overflow: auto;
-      }
+  <!-- DEPLOYMENTS TAB -->
+  <div id="tab-deployments" class="tab">
+    <div class="card full">
+      <div class="card-dots">
+        <span class="dot c-red"></span><span class="dot c-amber"></span><span class="dot c-grn"></span>
+      </div>
+      <h2 class="card-title" style="margin-top:20px">Deployments</h2>
+      <p class="card-desc">All deployed and build images stored from previous deployments.</p>
+      <table>
+        <thead>
+          <tr><th></th><th>App ID</th><th>Build ID</th><th>Status</th><th>Created</th><th></th></tr>
+        </thead>
+        <tbody id="deployTable"></tbody>
+      </table>
+      <div class="text-muted" id="noDeploy" style="margin-top:30px">No deployments yet.</div>
+    </div>
+  </div>
 
-      .summary {
-        margin-top: 12px;
-        border: 1px solid var(--line);
-        border-radius: 12px;
-        padding: 12px;
-        font-size: 13px;
-      }
+  <!-- STATUS TAB -->
+  <div id="tab-status" class="tab">
+    <div class="col">
+      <div class="card">
+        <h2 class="card-title">Events</h2>
+        <div class="scroll-box" id="eventsBox">No events yet.</div>
+      </div>
 
-      .summary-row {
-        margin: 6px 0;
-        color: var(--muted);
-      }
+      <div class="card">
+        <h2 class="card-title">Instances</h2>
+        <div id="instancesBox" class="text-muted">Deploy an app to see instances.</div>
+      </div>
+    </div>
+    <div class="col">
+      <div class="card full">
+        <div class="card-dots">
+          <span class="dot c-red"></span><span class="dot c-amber"></span><span class="dot c-grn"></span>
+        </div>
+        <h2 class="card-title" style="margin-top:20px">Logs</h2>
+        <div class="scroll-box light" id="logsBox">No logs yet.</div>
+      </div>
+    </div>
+  </div>
 
-      .instance {
-        margin-top: 8px;
-        padding: 8px;
-        border-radius: 10px;
-        background: #f8fafc;
-        border: 1px solid var(--line);
-        font-size: 12px;
-      }
+</div>
 
-
-      @media (max-width: 640px) {
-        header {
-          padding: 24px 16px 0;
-        }
-
-        .grid {
-          padding: 16px;
-        }
-      }
-    </style>
-  </head>
-  <body>
-    <header>
-      <h1>Agentic App Platform</h1>
-      <p>Upload app zip, build artifacts to MongoDB, then deploy from repository. Only the HTTP entrypoint uses a host port.</p>
-    </header>
-
-    <div id="root" class="grid"></div>
-
-    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
-    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
-    <script>
-      const { useEffect, useState } = React;
-
-      function App() {
-        const [zipFile, setZipFile] = useState(null);
-        const [deploymentId, setDeploymentId] = useState("");
-        const [buildId, setBuildId] = useState("");
-        const [components, setComponents] = useState([]);
-        const [groups, setGroups] = useState({ app: [], agents: [], tools: [] });
-        const [requiredHostEnv, setRequiredHostEnv] = useState({});
-        const [uploadStatus, setUploadStatus] = useState("");
-        const [events, setEvents] = useState([]);
-        const [logs, setLogs] = useState([]);
-        const [deploymentSummary, setDeploymentSummary] = useState(null);
-        const [deploymentOptions, setDeploymentOptions] = useState([]);
-        const [selectedBuildId, setSelectedBuildId] = useState("");
-
-        useEffect(() => {
-          const interval = setInterval(async () => {
-            try {
-              const statusResponse = await fetch("/api/status");
-              if (statusResponse.ok) {
-                const statusData = await statusResponse.json();
-                setEvents(statusData.events || []);
-                if (statusData.main_url || statusData.instances) {
-                  setDeploymentSummary({
-                    main_url: statusData.main_url || "",
-                    orchestrator_api: statusData.orchestrator_api || "",
-                    instances: statusData.instances || [],
-                  });
-                }
-              }
-
-              const deploymentsResponse = await fetch("/api/deployments");
-              if (deploymentsResponse.ok) {
-                const deploymentsData = await deploymentsResponse.json();
-                const options = deploymentsData.deployments || [];
-                setDeploymentOptions(options);
-                if (!selectedBuildId && options.length) {
-                  const active = options.find((item) => item.active) || options[0];
-                  setSelectedBuildId(active.build_id || "");
-                }
-              }
-
-              const logResponse = await fetch("/api/logs");
-              if (logResponse.ok) {
-                const logData = await logResponse.json();
-                setLogs(logData.lines || []);
-              }
-            } catch (error) {
-              // silent polling
-            }
-          }, 2000);
-
-          return () => clearInterval(interval);
-        }, []);
-
-        const handleInspect = async () => {
-          if (!zipFile) {
-            setUploadStatus("Please select a zip file first.");
-            return;
-          }
-          const formData = new FormData();
-          formData.append("file", zipFile);
-          setUploadStatus("Inspecting...");
-          const response = await fetch("/api/inspect", {
-            method: "POST",
-            body: formData,
-          });
-
-          const data = await response.json();
-          if (!response.ok) {
-            setUploadStatus(data.detail || "Upload failed.");
-            return;
-          }
-
-          setDeploymentId(data.deployment_id);
-          const items = data.components || [];
-          setRequiredHostEnv(data.required_host_env || {});
-          setComponents(items);
-          const grouped = { app: [], agents: [], tools: [] };
-          items.forEach((item) => {
-            const group = item.group || "app";
-            if (!grouped[group]) {
-              grouped[group] = [];
-            }
-            grouped[group].push(item);
-          });
-          setGroups(grouped);
-          setUploadStatus("Inspect complete. Build when ready.");
-          setDeploymentSummary(null);
-          setBuildId("");
-        };
-
-        const handleBuild = async () => {
-          if (!deploymentId) {
-            setUploadStatus("Inspect the app before building.");
-            return;
-          }
-
-          const payload = {
-            deployment_id: deploymentId,
-          };
-
-          setUploadStatus("Building images and storing artifacts in MongoDB...");
-          const response = await fetch("/api/build", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
-          });
-
-          const data = await response.json();
-          if (!response.ok) {
-            setUploadStatus(data.detail || "Build failed.");
-            return;
-          }
-
-          setBuildId(data.build_id);
-          setSelectedBuildId(data.build_id);
-          setUploadStatus(`Build complete: ${data.build_id}`);
-        };
-
-        const handleDeploy = async () => {
-          const chosenBuildId = selectedBuildId || buildId;
-          if (!chosenBuildId) {
-            setUploadStatus("Select a build before deploy.");
-            return;
-          }
-
-          const payload = {
-            build_id: chosenBuildId,
-          };
-
-          setUploadStatus("Deploying from MongoDB artifacts...");
-          const response = await fetch("/api/deploy", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
-          });
-
-          const data = await response.json();
-          if (!response.ok) {
-            setUploadStatus(data.detail || "Deploy failed.");
-            return;
-          }
-
-          setUploadStatus(`Deployment complete: ${data.project_name || data.build_id || "ok"}`);
-          setDeploymentSummary({
-            main_url: data.main_url || "",
-            orchestrator_api: data.orchestrator_api || "",
-            instances: data.instances || [],
-          });
-        };
-
-        const handleScale = async (componentId, currentReplicas, direction) => {
-          const nextReplicas = Math.max(1, Number(currentReplicas || 1) + direction);
-          setUploadStatus(`Scaling ${componentId} to ${nextReplicas} replicas...`);
-          const response = await fetch("/api/scale", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ component_id: componentId, replicas: nextReplicas }),
-          });
-          const data = await response.json();
-          if (!response.ok) {
-            setUploadStatus(data.detail || `Scale failed for ${componentId}`);
-            return;
-          }
-          setUploadStatus(
-            `Scaled ${componentId}: ${data.running_replicas}/${data.replicas} replicas running`
-          );
-        };
-
-        return React.createElement(
-          React.Fragment,
-          null,
-          React.createElement(
-            "section",
-            { className: "card" },
-            React.createElement("h2", null, "Deploy Agents"),
-            React.createElement("p", null, "Upload a zip, inspect, build, and deploy."),
-            React.createElement("label", null, "Project zip"),
-            React.createElement("input", {
-              type: "file",
-              accept: ".zip",
-              onChange: (event) => setZipFile(event.target.files[0]),
-            }),
-            React.createElement(
-              "button",
-              { onClick: handleInspect },
-              "Inspect App"
-            ),
-            groups.app.length
-              ? React.createElement(
-                  React.Fragment,
-                  null,
-                  React.createElement("h3", null, "App"),
-                  groups.app.map((item) =>
-                    React.createElement(
-                      "div",
-                      { className: "summary-row", key: item.id },
-                      `${item.label} (${item.service_name})`
-                    )
-                  )
-                )
-              : null,
-            groups.agents.length
-              ? React.createElement(
-                  React.Fragment,
-                  null,
-                  React.createElement("h3", null, "Agents"),
-                  groups.agents.map((item) =>
-                    React.createElement(
-                      "div",
-                      { className: "summary-row", key: item.id },
-                      `${item.label} (${item.service_name})`
-                    )
-                  )
-                )
-              : null,
-            groups.tools.length
-              ? React.createElement(
-                  React.Fragment,
-                  null,
-                  React.createElement("h3", null, "Tools"),
-                  groups.tools.map((item) =>
-                    React.createElement(
-                      "div",
-                      { className: "summary-row", key: item.id },
-                      `${item.label} (${item.service_name})`
-                    )
-                  )
-                )
-              : null,
-            Object.keys(requiredHostEnv).length
-              ? React.createElement(
-                  React.Fragment,
-                  null,
-                  React.createElement("h3", null, "Required Host Env"),
-                  Object.entries(requiredHostEnv).map(([componentId, names]) =>
-                    React.createElement(
-                      "div",
-                      { className: "summary-row", key: componentId },
-                      `${componentId}: ${(names || []).join(", ")}`
-                    )
-                  )
-                )
-              : null,
-            components.length
-              ? React.createElement(
-                  "button",
-                  { onClick: handleBuild },
-                  "Build App"
-                )
-              : null,
-            buildId
-              ? React.createElement(
-                  "button",
-                  { onClick: handleDeploy },
-                  "Deploy Built App"
-                )
-              : null,
-            deploymentOptions.length
-              ? React.createElement(
-                  React.Fragment,
-                  null,
-                  React.createElement("h3", null, "Select Deployment"),
-                  React.createElement(
-                    "select",
-                    {
-                      value: selectedBuildId,
-                      onChange: (event) => setSelectedBuildId(event.target.value),
-                    },
-                    deploymentOptions.map((item) =>
-                      React.createElement(
-                        "option",
-                        { key: item.build_id, value: item.build_id },
-                        `${item.app_id} | ${item.build_id}${item.active ? " (active)" : ""}`
-                      )
-                    )
-                  ),
-                  React.createElement(
-                    "button",
-                    { onClick: handleDeploy },
-                    "Deploy Selected Build"
-                  )
-                )
-              : null,
-            uploadStatus
-              ? React.createElement("div", { className: "status" }, uploadStatus)
-              : null
-          ),
-          React.createElement(
-            "section",
-            { className: "card" },
-            React.createElement("h2", null, "Deployment Status"),
-            React.createElement(
-              "div",
-              { className: "status" },
-              events.length
-                ? events
-                    .map((event) =>
-                      event.detail
-                        ? `${event.step}: ${event.detail}`
-                        : event.step
-                    )
-                    .join("\n")
-                : "No deployment activity yet."
-            ),
-            React.createElement(
-              "div",
-              { className: "log" },
-              logs.length ? logs.join("\n") : "No logs yet."
-            ),
-            deploymentSummary
-              ? React.createElement(
-                  "div",
-                  { className: "summary" },
-                  React.createElement("div", { className: "summary-row" }, `Main URL: ${deploymentSummary.main_url || "n/a"}`),
-                  React.createElement("div", { className: "summary-row" }, `Orchestrator API: ${deploymentSummary.orchestrator_api || "n/a"}`),
-                  (deploymentSummary.instances || []).map((instance) =>
-                    React.createElement(
-                      "div",
-                      { className: "instance", key: instance.id },
-                      React.createElement(
-                        React.Fragment,
-                        null,
-                        React.createElement(
-                          "div",
-                          null,
-                          `${instance.label} | service=${instance.service} | status=${instance.status} | url=${instance.url || "n/a"}`
-                        ),
-                        React.createElement(
-                          "div",
-                          { className: "summary-row" },
-                          `replicas=${instance.running_replicas || 0}/${instance.replicas || 0}`
-                        ),
-                        !instance.url
-                          ? React.createElement(
-                              React.Fragment,
-                              null,
-                              React.createElement(
-                                "button",
-                                {
-                                  onClick: () =>
-                                    handleScale(instance.id, instance.replicas || 1, -1),
-                                },
-                                "-1"
-                              ),
-                              React.createElement(
-                                "button",
-                                {
-                                  onClick: () =>
-                                    handleScale(instance.id, instance.replicas || 1, 1),
-                                },
-                                "+1"
-                              )
-                            )
-                          : null
-                      )
-                    )
-                  )
-                )
-              : null
-          )
-        );
-      }
-
-      const root = ReactDOM.createRoot(document.getElementById("root"));
-      root.render(React.createElement(App));
-    </script>
-  </body>
+<script src="script.js"></script>
+</body>
 </html>
