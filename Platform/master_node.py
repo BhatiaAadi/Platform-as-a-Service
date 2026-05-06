@@ -27,6 +27,7 @@ class BuildArtifact:
     app_id: str
     artifact_path: Path
     config_summary: dict[str, Any]
+    image_ref: str
 
 
 class MasterNode:
@@ -75,6 +76,7 @@ class MasterNode:
             app_id=str(summary["app_id"]),
             artifact_path=destination,
             config_summary=summary,
+            image_ref=f"platform/{str(summary['app_id'])}:{build_id}",
         )
         self._artifacts[build_id] = artifact
         emit_telemetry(
@@ -115,7 +117,14 @@ class MasterNode:
             "entrypoint": artifact.config_summary["entrypoint"],
             "entrypoint_path": artifact.config_summary["entrypoint_path"],
             "instances": desired,
-            "placements": self._placements_payload(placements),
+            "build_artifact": str(artifact.artifact_path),
+            "image_ref": artifact.image_ref,
+            "placements": self._placements_payload(
+                placements,
+                build_id=build_id,
+                app_id=artifact.app_id,
+                image_ref=artifact.image_ref,
+            ),
         }
         self._deployments[tenant_id] = summary
         self._write_deployment_files(summary)
@@ -181,7 +190,12 @@ class MasterNode:
                 delta -= 1
 
         deployment["instances"][component_id] = replicas
-        deployment["placements"] = self._placements_payload(self._current_placements(tenant_id))
+        deployment["placements"] = self._placements_payload(
+            self._current_placements(tenant_id),
+            build_id=str(deployment["build_id"]),
+            app_id=str(deployment["app_id"]),
+            image_ref=str(deployment.get("image_ref", f"platform/{deployment['app_id']}:{deployment['build_id']}")),
+        )
         self._write_deployment_files(deployment)
         try:
             from .registry_store import persist_deployment_snapshot
@@ -268,20 +282,37 @@ class MasterNode:
     def _placements_payload(
         self,
         placements: dict[WorkerNode, dict[str, int]],
+        *,
+        build_id: str,
+        app_id: str,
+        image_ref: str,
     ) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
+        pod_counter = 0
         for worker in self._workers:
             counts = placements.get(worker, {})
-            services: list[dict[str, Any]] = []
             for component_id, replicas in sorted(counts.items()):
-                for _ in range(replicas):
-                    services.append({"component_id": component_id, "status": "running"})
-            rows.append(
-                {
-                    "node_id": worker.node_id,
-                    "services": services,
-                }
-            )
+                for replica_index in range(replicas):
+                    pod_counter += 1
+                    rows.append(
+                        {
+                            "pod_id": f"pod-{pod_counter}",
+                            "node_id": worker.node_id,
+                            "artifact_id": build_id,
+                            "artifact_path": str(self._artifacts_dir / f"{build_id}.zip"),
+                            "image_ref": image_ref,
+                            "app_id": app_id,
+                            "services": [
+                                {
+                                    "component_id": component_id,
+                                    "status": "running",
+                                    "replica_index": replica_index + 1,
+                                    "image_ref": image_ref,
+                                    "artifact_id": build_id,
+                                }
+                            ],
+                        }
+                    )
         return rows
 
     def _desired_instances(
@@ -289,9 +320,11 @@ class MasterNode:
         config_summary: dict[str, Any],
         overrides: dict[str, int] | None,
     ) -> dict[str, int]:
-        """Replica counts come only from the deploy API (persisted as ``instances.yaml``)."""
-        component_ids = [str(item["component_id"]) for item in config_summary["components"]]
-        desired = {cid: 1 for cid in component_ids}
+        """Replica counts default from app config and can be overridden at deploy time."""
+        desired = {
+            str(item["component_id"]): max(1, int(item.get("instances", 1)))
+            for item in config_summary["components"]
+        }
         if overrides:
             for component_id, value in overrides.items():
                 desired[component_id] = max(0, int(value))
@@ -324,6 +357,7 @@ class MasterNode:
                     "component_id": item.component_id,
                     "kind": item.kind,
                     "class_path": item.class_path,
+                    "instances": item.instances,
                     "route": item.route,
                     "expose_http": item.expose_http,
                 }

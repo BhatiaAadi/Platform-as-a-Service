@@ -77,6 +77,8 @@ select.input option{background:var(--surface);color:var(--text)}
 .btn-sm-r:hover:not(:disabled){background:var(--red-bg)}
 .btn-sm-g{background:transparent;color:var(--grn)}
 .btn-sm-g:hover:not(:disabled){background:var(--grn-bg)}
+.btn-outline{background:transparent;border:1px solid var(--border);color:var(--text-d)}
+.btn-outline:hover:not(:disabled){background:rgba(29,161,242,.06);border-color:var(--accent);color:var(--text)}
 .btns{display:flex;gap:6px}
 
 /* MSG */
@@ -121,6 +123,12 @@ hr.divider{border:none;border-top:1px solid var(--border);margin:8px 0}
 .detail-components{margin-top:8px}
 .detail-meta{margin-bottom:8px}
 .scale-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.instance-row{gap:10px;flex-wrap:wrap}
+.instance-input{width:72px;text-align:center;padding:6px 8px}
+.mongo-status{margin-top:8px}
+.mongo-snapshot{border-top:1px solid var(--border);padding-top:14px;margin-top:14px}
+.snapshot-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-top:12px}
+.snapshot-box{min-height:180px;max-height:260px}
 
 /* POD */
 .pod-card{background:rgba(29,161,242,.03);border:1px solid var(--border);border-radius:8px;padding:14px;margin-top:10px}

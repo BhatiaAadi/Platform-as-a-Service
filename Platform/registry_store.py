@@ -24,6 +24,43 @@ def _client() -> Any:
     return client
 
 
+def _masked_uri() -> str:
+    if "@" not in MONGO_URI:
+        return MONGO_URI
+    scheme, _, rest = MONGO_URI.partition("://")
+    _, _, host = rest.rpartition("@")
+    return f"{scheme}://***@{host}"
+
+
+def registry_status() -> dict[str, Any]:
+    """Connection metadata for the web UI without exposing credentials."""
+    payload: dict[str, Any] = {
+        "ok": False,
+        "uri": _masked_uri(),
+        "database": MONGO_DB,
+        "collection": "deployment_snapshots",
+        "pymongo_available": MongoClient is not None,
+        "message": "",
+        "snapshot_count": None,
+    }
+    if MongoClient is None:
+        payload["message"] = "pymongo is not installed"
+        return payload
+
+    try:
+        client = _client()
+        try:
+            payload["snapshot_count"] = client[MONGO_DB].deployment_snapshots.count_documents({})
+            payload["ok"] = True
+            payload["message"] = "MongoDB registry is reachable"
+            return payload
+        finally:
+            client.close()
+    except Exception as exc:
+        payload["message"] = str(exc)
+        return payload
+
+
 def persist_deployment_snapshot(deployment: dict[str, Any]) -> None:
     """Upsert deployment metadata and generated YAML views for observability."""
     tenant_id = str(deployment.get("tenant_id", "")).strip()

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -54,8 +55,9 @@ def _component_rows(summary: dict[str, Any]) -> list[dict[str, Any]]:
                 "group": item["kind"],
                 "service_name": item["component_id"],
                 "class_path": item["class_path"],
-                "instances": None,
-                "instances_set_at_deploy": True,
+                "instances": int(item.get("instances", 1)),
+                "instances_set_at_deploy": False,
+                "instances_defined_in_app": True,
                 "expose_http": bool(item.get("expose_http")),
             }
         )
@@ -110,6 +112,205 @@ async def script_js() -> FileResponse:
     )
 
 
+@app.get("/api/template-zip")
+async def template_zip() -> FileResponse:
+    """Generate and return a template app structure as a downloadable zip."""
+    import io
+    
+    template_zip_path = UPLOADS_DIR / "template_app.zip"
+    
+    # Create in-memory zip
+    zip_buffer = io.BytesIO()
+    with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+        # config.yaml
+        config_yaml = """app:
+  app_id: "my-app"
+  entrypoint: "my_service"
+  entrypoint_path: "/api"
+
+platform:
+  broker: "local_mock"
+
+components:
+  my_service:
+    kind: "service"
+    class_path: "my_package.service.MyService"
+    expose_http: true
+    route: "/api"
+
+  my_agent:
+    kind: "agent"
+    class_path: "my_package.agent.MyAgent"
+
+  my_tool:
+    kind: "tool"
+    class_path: "my_package.tools.my_tool.MyTool"
+"""
+        zf.writestr("my_app/config.yaml", config_yaml)
+        
+        # requirements.txt
+        requirements = """pydantic>=2.0
+PyYAML>=6.0
+"""
+        zf.writestr("my_app/requirements.txt", requirements)
+        
+        # my_package/__init__.py
+        zf.writestr("my_app/my_package/__init__.py", "")
+        
+        # my_package/service.py
+        service_py = '''from __future__ import annotations
+
+from typing import Any
+
+from platform_sdk import BaseService
+
+
+class MyService(BaseService):
+    """Example HTTP service that processes incoming requests."""
+
+    async def handle(self, trace_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Handle incoming requests.
+        
+        Args:
+            trace_id: Unique trace identifier for this request
+            payload: Request payload from the API
+            
+        Returns:
+            Response payload as dictionary
+        """
+        # Your service logic here
+        return {
+            "trace_id": trace_id,
+            "status": "processed",
+            "result": payload,
+        }
+'''
+        zf.writestr("my_app/my_package/service.py", service_py)
+        
+        # my_package/agent.py
+        agent_py = '''from __future__ import annotations
+
+from typing import Any
+
+from platform_sdk import BaseAgent
+
+
+class MyAgent(BaseAgent):
+    """Example agent that processes messages from other components."""
+
+    async def handle(self, trace_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Handle incoming messages.
+        
+        Args:
+            trace_id: Unique trace identifier for this message
+            payload: Message payload from request/response broker
+            
+        Returns:
+            Response payload as dictionary
+        """
+        # Your agent logic here
+        return {
+            "trace_id": trace_id,
+            "status": "processed",
+            "result": payload,
+        }
+'''
+        zf.writestr("my_app/my_package/agent.py", agent_py)
+        
+        # my_package/tools/__init__.py
+        zf.writestr("my_app/my_package/tools/__init__.py", "")
+        
+        # my_package/tools/my_tool.py
+        tool_py = '''from __future__ import annotations
+
+from typing import Any
+
+from platform_sdk import BaseTool
+
+
+class MyTool(BaseTool):
+    """Example tool for agents to use."""
+
+    async def execute(self, **kwargs: Any) -> dict[str, Any]:
+        """Execute the tool.
+        
+        Args:
+            **kwargs: Tool parameters
+            
+        Returns:
+            Tool execution result
+        """
+        # Your tool logic here
+        return {
+            "status": "success",
+            "result": kwargs,
+        }
+'''
+        zf.writestr("my_app/my_package/tools/my_tool.py", tool_py)
+        
+        # README.md
+        readme = """# My App
+
+This is a template application for the InboxPilot Agentic Platform.
+
+## Structure
+
+- **config.yaml** - Application configuration and component definitions
+- **requirements.txt** - Python dependencies
+- **my_package/** - Your application code
+  - **service.py** - HTTP-exposed service component
+  - **agent.py** - Background agent component
+  - **tools/** - Custom tools for agents to use
+
+## Key Requirements
+
+- **Python classes only** - Do not include shell scripts or system commands
+- **No `instances` in config.yaml** - Replica counts are set via the Deploy API
+- **Valid class_path references** - Each component must reference a class that inherits from platform SDK base classes
+- **Valid entrypoint** - Must reference a component defined in config.yaml
+- **Broker setting** - Defaults to `local_mock` for local development
+
+## Deployment
+
+1. Update config.yaml with your app ID and component definitions
+2. Implement your service, agent, and tool classes
+3. Pack as a zip and upload to the platform
+4. Use the Deploy API to set replica counts and scale
+
+## Reference
+
+Inherit from:
+- `platform_sdk.BaseService` - For HTTP services
+- `platform_sdk.BaseAgent` - For background agents
+- `platform_sdk.BaseTool` - For agent tools
+
+## Advanced: Kafka Configuration
+
+For production deployments with Kafka message broker, add to config.yaml:
+
+```yaml
+messaging:
+  request_topic: "platform.requests"
+  response_topic: "platform.responses"
+  trace_topic: "platform.trace"
+  kafka:
+    bootstrap_servers: "kafka:9092"
+```
+
+Otherwise, components communicate via local in-process messaging.
+"""
+        zf.writestr("my_app/README.md", readme)
+    
+    zip_buffer.seek(0)
+    template_zip_path.write_bytes(zip_buffer.getvalue())
+    
+    return FileResponse(
+        template_zip_path,
+        filename="template_app.zip",
+        media_type="application/zip",
+    )
+
+
 @app.post("/api/inspect")
 async def inspect_app(file: UploadFile = File(...)) -> dict[str, Any]:
     if not file.filename or not file.filename.endswith(".zip"):
@@ -118,7 +319,11 @@ async def inspect_app(file: UploadFile = File(...)) -> dict[str, Any]:
     deployment_id = _generate_id()
     artifact_path = UPLOADS_DIR / f"{deployment_id}.zip"
     artifact_path.write_bytes(await file.read())
-    summary = MASTER.inspect_artifact(artifact_path)
+    try:
+        summary = MASTER.inspect_artifact(artifact_path)
+    except (FileNotFoundError, RuntimeError, ValueError, zipfile.BadZipFile) as exc:
+        artifact_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     app.state.uploads[deployment_id] = {"artifact_path": artifact_path, "summary": summary}
     append_status("inspect_complete", deployment_id)
     return {
@@ -143,7 +348,8 @@ async def build(payload: dict[str, Any]) -> dict[str, Any]:
     return {
         "build_id": artifact.build_id,
         "deployment_id": deployment_id,
-        "image_count": len(artifact.config_summary.get("components", [])),
+        "image_count": 1,
+        "image_ref": artifact.image_ref,
         "ports": {},
     }
 
@@ -172,6 +378,7 @@ async def deploy(payload: dict[str, Any]) -> dict[str, Any]:
         "project_name": tenant_id,
         "main_url": orchestrator_api,
         "orchestrator_api": orchestrator_api,
+        "image_ref": deployment["image_ref"],
         "pod_assignments": deployment["placements"],
         "instances": _deployment_instances(deployment),
     }
@@ -193,6 +400,7 @@ async def status() -> dict[str, Any]:
         payload["instances"] = _deployment_instances(deployment)
         payload["main_url"] = f"{_platform_base_url()}/api/tenants/{active_tenant}/orchestrate"
         payload["orchestrator_api"] = payload["main_url"]
+        payload["image_ref"] = deployment.get("image_ref", "")
         payload["pod_assignments"] = deployment["placements"]
         payload["lb_metrics"] = {
             "ok": True,
@@ -244,6 +452,7 @@ async def deployment_details(build_id: str) -> dict[str, Any]:
         "app_id": artifact.app_id,
         "entrypoint_id": summary["entrypoint"],
         "entrypoint_path": summary["entrypoint_path"],
+        "image_ref": artifact.image_ref,
         "components": _component_rows(summary),
         "ports": {},
         "active": any(item["build_id"] == build_id for item in MASTER.list_deployments()),
@@ -286,13 +495,23 @@ async def orchestrate_tenant(tenant_id: str, payload: dict[str, Any]) -> dict[st
 async def registry_deployments() -> dict[str, Any]:
     """Latest deployment snapshots persisted to MongoDB (requires ``MONGODB_URI``)."""
     try:
-        from .registry_store import list_deployment_snapshots
+        from .registry_store import list_deployment_snapshots, registry_status
     except ImportError:  # pragma: no cover
-        from registry_store import list_deployment_snapshots
+        from registry_store import list_deployment_snapshots, registry_status
     try:
-        return {"snapshots": list_deployment_snapshots()}
+        return {"status": registry_status(), "snapshots": list_deployment_snapshots()}
     except Exception as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return {"status": registry_status(), "snapshots": [], "error": str(exc)}
+
+
+@app.get("/api/registry/status")
+async def registry_status_api() -> dict[str, Any]:
+    """MongoDB registry connection status for the web UI."""
+    try:
+        from .registry_store import registry_status
+    except ImportError:  # pragma: no cover
+        from registry_store import registry_status
+    return registry_status()
 
 
 def main() -> None:

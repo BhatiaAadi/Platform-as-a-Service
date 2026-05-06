@@ -162,22 +162,16 @@ class TestPhase2SDK:
     2.3 Refactored app uses SDK base classes
     """
 
-    def test_config_yaml_rejects_instances_field(self, tmp_path: Path) -> None:
-        """Replica counts belong in deploy-time ``instances.yaml``, not in artefact YAML."""
+    def test_config_yaml_accepts_instances_field(self, tmp_path: Path) -> None:
+        """App config may declare default replica counts."""
         from platform_sdk.config import load_app_config
 
-        bad = tmp_path / "bad.yaml"
-        bad.write_text(
+        cfg_path = tmp_path / "app.yaml"
+        cfg_path.write_text(
             """
 app:
   app_id: "x"
   entrypoint: "svc"
-platform: {broker: local_mock}
-messaging:
-  request_topic: a
-  response_topic: b
-  trace_topic: c
-  kafka: {bootstrap_servers: kafka:9092}
 components:
   svc:
     kind: service
@@ -186,8 +180,8 @@ components:
 """,
             encoding="utf-8",
         )
-        with pytest.raises(ValueError, match="instances"):
-            load_app_config(bad)
+        config = load_app_config(cfg_path)
+        assert config.component_map()["svc"].instances == 2
 
     def test_sdk_config_parsing(self) -> None:
         """SDK can parse config.yaml and produce AppConfig with component list."""
@@ -775,9 +769,9 @@ class TestPlatformServiceAPI:
         assert rows[0]["id"] == "orchestrator"
         assert rows[0]["group"] == "service"
         assert rows[0]["expose_http"] is True
-        assert rows[0]["instances"] is None
-        assert rows[0]["instances_set_at_deploy"] is True
-        assert rows[1]["instances_set_at_deploy"] is True
+        assert rows[0]["instances"] == 1
+        assert rows[0]["instances_set_at_deploy"] is False
+        assert rows[1]["instances_defined_in_app"] is True
 
     def test_deployment_instances_formatting(self) -> None:
         from Platform.platform_service import _deployment_instances

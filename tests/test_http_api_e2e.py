@@ -111,7 +111,8 @@ class TestHTTPAPILifecycle:
         assert r.status_code == 200
         build_data = r.json()
         assert build_data["build_id"]
-        assert build_data["image_count"] == 7
+        assert build_data["image_count"] == 1
+        assert build_data["image_ref"].startswith("platform/inboxpilot:")
         build_id = build_data["build_id"]
 
         # 3. Deploy

@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .broker import LocalMockManager, PlatformClient, PlatformTransportSettings, get_local_mock_manager
+from .config import DEFAULT_BROKER_MODE, DEFAULT_MESSAGING_CONFIG
 from .state_store import NamespacedStateStore
 from .telemetry import emit_telemetry
 
@@ -42,25 +43,34 @@ class BaseComponent(ABC):
     ) -> None:
         self.context = context
         self._mock_manager = mock_manager or get_local_mock_manager()
+        messaging = context.app_config.get("messaging", {})
+        if not isinstance(messaging, dict):
+            messaging = {}
+        kafka = messaging.get("kafka", {})
+        if not isinstance(kafka, dict):
+            kafka = {}
+        platform = context.app_config.get("platform", {})
+        if not isinstance(platform, dict):
+            platform = {}
         self._broker = broker or PlatformClient(
             PlatformTransportSettings(
-                mode=str(context.app_config.get("platform", {}).get("broker", "local_mock")),
+                mode=str(platform.get("broker", DEFAULT_BROKER_MODE)),
                 tenant_id=context.tenant_id,
                 app_id=context.app_id,
                 bootstrap_servers=str(
-                    context.app_config.get("messaging", {}).get("kafka", {}).get(
+                    kafka.get(
                         "bootstrap_servers",
-                        "localhost:9092",
+                        DEFAULT_MESSAGING_CONFIG["kafka"]["bootstrap_servers"],
                     )
                 ),
                 request_topic=str(
-                    context.app_config.get("messaging", {}).get("request_topic", "platform.requests")
+                    messaging.get("request_topic", DEFAULT_MESSAGING_CONFIG["request_topic"])
                 ),
                 response_topic=str(
-                    context.app_config.get("messaging", {}).get("response_topic", "platform.responses")
+                    messaging.get("response_topic", DEFAULT_MESSAGING_CONFIG["response_topic"])
                 ),
                 trace_topic=str(
-                    context.app_config.get("messaging", {}).get("trace_topic", "platform.trace")
+                    messaging.get("trace_topic", DEFAULT_MESSAGING_CONFIG["trace_topic"])
                 ),
             ),
             node_id=context.node_id,

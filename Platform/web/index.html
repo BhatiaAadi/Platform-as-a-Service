@@ -16,6 +16,7 @@
     <button class="nav-tab active" data-tab="overview">Deploy</button>
     <button class="nav-tab" data-tab="deployments">Deployments</button>
     <button class="nav-tab" data-tab="status">Status</button>
+    <button class="nav-tab" data-tab="mongo">MongoDB</button>
   </div>
 </nav>
 
@@ -30,7 +31,31 @@
           <span class="dot c-red"></span><span class="dot c-amber"></span><span class="dot c-grn"></span>
         </div>
         <h2 class="card-title" style="margin-top:20px">Deploy an App</h2>
-        <p class="card-desc">Upload a project zip, inspect components, build, and deploy.</p>
+        <p class="card-desc">Upload a project zip, inspect app defaults, let the platform package a runtime image, and deploy.</p>
+
+        <div style="background:rgba(29,161,242,.08);border-left:4px solid #1da1f2;padding:14px;margin-bottom:20px;border-radius:4px">
+          <h3 style="margin:0 0 10px 0;font-size:14px;font-weight:600;color:#e4e6ea">App Structure Requirements</h3>
+          <p style="margin:0 0 12px 0;font-size:13px;color:#8b8f96">Your app zip must contain:</p>
+          <pre style="margin:0 0 12px 0;background:#0d0f11;padding:10px;border-radius:3px;font-size:12px;overflow-x:auto;border:1px solid #1e2228;color:#e4e6ea"><code>my_app/
+├── config.yaml           <span style="color:#5a5e63"># Required: app config, components, broker settings</span>
+├── requirements.txt      <span style="color:#5a5e63"># Required: Python dependencies</span>
+└── my_package/
+    ├── __init__.py
+    ├── service.py
+    ├── agent.py
+    └── tools/
+        ├── __init__.py
+        └── my_tool.py</code></pre>
+          <div style="font-size:12px;color:#8b8f96;line-height:1.6;margin-bottom:12px">
+            <strong style="color:#d97706">Critical Requirements:</strong><br>
+            • <strong>Python classes only</strong> — no shell commands or scripts<br>
+            • <strong>config.yaml</strong> must define components with <code style="color:#5dbdf0">class_path</code> (e.g. <code style="color:#5dbdf0">my_package.service.MyService</code>)<br>
+            • <strong>DO NOT</strong> include <code style="color:#5dbdf0">instances</code> key in config — set replica counts via Deploy API<br>
+            • Each component must reference a valid Python class that inherits from platform SDK base classes<br>
+            • <code style="color:#5dbdf0">entrypoint</code> must reference a component defined in config
+          </div>
+          <button class="btn btn-sm btn-outline" id="btnDownloadTemplate" title="Download a starter template">Download Template</button>
+        </div>
 
         <div class="form-group">
           <label>Project Zip</label>
@@ -47,15 +72,6 @@
           <button class="btn btn-sm btn-primary" id="btnDeployNew" disabled>Deploy</button>
         </div>
 
-        <div class="form-group" style="margin-top:14px">
-          <label>Pod Count</label>
-          <div class="flex" style="gap:8px">
-            <button class="btn btn-sm" id="btnPodMinus">−</button>
-            <input type="number" id="podCount" value="1" min="1" max="20" class="input" style="width:70px;text-align:center"/>
-            <button class="btn btn-sm" id="btnPodPlus">+</button>
-          </div>
-        </div>
-
         <div class="msg" id="deployMsg"></div>
 
         <div id="componentList"></div>
@@ -64,15 +80,6 @@
     </div>
 
     <div class="col">
-      <div class="card">
-        <div class="card-dots">
-          <span class="dot c-red"></span><span class="dot c-amber"></span><span class="dot c-grn"></span>
-        </div>
-        <h2 class="card-title" style="margin-top:20px">Pod Topology</h2>
-        <div class="text-muted" id="podTopo" style="margin-top:10px">Deploy an app to see pod assignments.</div>
-      </div>
-
-
       <div class="card">
         <h2 class="card-title">Deployed App URL</h2>
         <div id="appUrl" class="mono-link text-muted">n/a</div>
@@ -88,7 +95,7 @@
         <span class="dot c-red"></span><span class="dot c-amber"></span><span class="dot c-grn"></span>
       </div>
       <h2 class="card-title" style="margin-top:20px">Deployments</h2>
-      <p class="card-desc">All deployed and build images stored from previous deployments.</p>
+      <p class="card-desc">Platform-managed deployment artifacts, images, and pod placements.</p>
       <table>
         <thead>
           <tr><th></th><th>App ID</th><th>Build ID</th><th>Status</th><th>Created</th><th></th></tr>
@@ -109,7 +116,7 @@
             <div id="deployPodTopo" class="detail-components"></div>
           </div>
           <div class="detail-col">
-            <h3 class="detail-title">Scale Services</h3>
+            <h3 class="detail-title">Requested Instances</h3>
             <div id="serviceScale" class="detail-components"></div>
             <div class="msg" id="scaleMsg"></div>
 
@@ -148,6 +155,27 @@
         </div>
         <h2 class="card-title" style="margin-top:20px">Logs</h2>
         <div class="scroll-box light" id="logsBox">No logs yet.</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MONGO TAB -->
+  <div id="tab-mongo" class="tab">
+    <div class="col">
+      <div class="card full">
+        <div class="card-dots">
+          <span class="dot c-red"></span><span class="dot c-amber"></span><span class="dot c-grn"></span>
+        </div>
+        <h2 class="card-title" style="margin-top:20px">MongoDB Registry</h2>
+        <p class="card-desc">Shows what the platform is persisting to MongoDB as deployments and scaling events happen.</p>
+        <div id="mongoStatusCard" class="detail-components"></div>
+      </div>
+    </div>
+
+    <div class="col">
+      <div class="card full">
+        <h2 class="card-title">Snapshots</h2>
+        <div id="mongoSnapshots" class="detail-components text-muted">Open this tab to load MongoDB activity.</div>
       </div>
     </div>
   </div>

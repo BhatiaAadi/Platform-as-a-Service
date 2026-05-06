@@ -9,7 +9,7 @@ from typing import Any
 
 from .base import BaseComponent, ComponentContext, new_component_context
 from .broker import LocalMockManager, PlatformClient, PlatformTransportSettings, get_local_mock_manager
-from .config import AppConfig, ComponentDefinition, load_app_config
+from .config import AppConfig, ComponentDefinition, DEFAULT_MESSAGING_CONFIG, load_app_config
 
 
 @dataclass(slots=True)
@@ -38,15 +38,29 @@ class RuntimeLoader:
         destination.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(source, "r") as archive:
             archive.extractall(destination)
-        config_candidates = list(destination.rglob("config.yaml"))
+        config_candidates = sorted(destination.rglob("config.yaml"))
         if not config_candidates:
             raise FileNotFoundError("config.yaml not found in artifact")
-        if len(config_candidates) == 1:
-            return config_candidates[0].parent
         direct = destination / "config.yaml"
         if direct.exists():
             return direct.parent
-        raise RuntimeError("Multiple config.yaml files found; unable to determine app root")
+        if len(config_candidates) == 1:
+            return config_candidates[0].parent
+
+        top_level_dirs = {
+            candidate.relative_to(destination).parts[0]
+            for candidate in config_candidates
+            if candidate.relative_to(destination).parts
+        }
+        if len(top_level_dirs) == 1:
+            return config_candidates[0].parent
+
+        found = ", ".join(str(candidate.relative_to(destination)) for candidate in config_candidates[:5])
+        suffix = "..." if len(config_candidates) > 5 else ""
+        raise RuntimeError(
+            "Multiple config.yaml files found; upload one app artifact, not a multi-app/repo zip. "
+            f"Found: {found}{suffix}"
+        )
 
     def load_app(self, config_path: str | Path) -> AppConfig:
         return load_app_config(config_path)
@@ -79,9 +93,24 @@ class RuntimeLoader:
                 tenant_id=self._tenant_id,
                 app_id=app_config.app_id,
                 bootstrap_servers=str(app_config.kafka.get("bootstrap_servers", "localhost:9092")),
-                request_topic=str(app_config.raw.get("messaging", {}).get("request_topic", "platform.requests")),
-                response_topic=str(app_config.raw.get("messaging", {}).get("response_topic", "platform.responses")),
-                trace_topic=str(app_config.raw.get("messaging", {}).get("trace_topic", "platform.trace")),
+                request_topic=str(
+                    app_config.raw.get("messaging", {}).get(
+                        "request_topic",
+                        DEFAULT_MESSAGING_CONFIG["request_topic"],
+                    )
+                ),
+                response_topic=str(
+                    app_config.raw.get("messaging", {}).get(
+                        "response_topic",
+                        DEFAULT_MESSAGING_CONFIG["response_topic"],
+                    )
+                ),
+                trace_topic=str(
+                    app_config.raw.get("messaging", {}).get(
+                        "trace_topic",
+                        DEFAULT_MESSAGING_CONFIG["trace_topic"],
+                    )
+                ),
             ),
             node_id=self._node_id,
             mock_manager=self._mock_manager,

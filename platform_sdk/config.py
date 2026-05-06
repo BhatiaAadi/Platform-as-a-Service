@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -7,14 +8,24 @@ from typing import Any
 import yaml
 
 
+DEFAULT_BROKER_MODE = "local_mock"
+DEFAULT_KAFKA_CONFIG = {"bootstrap_servers": "localhost:9092"}
+DEFAULT_MESSAGING_CONFIG = {
+    "request_topic": "platform.requests",
+    "response_topic": "platform.responses",
+    "trace_topic": "platform.trace",
+    "kafka": DEFAULT_KAFKA_CONFIG,
+}
+
+
 @dataclass(slots=True)
 class ComponentDefinition:
-    """Declared in ``config.yaml``. Replica counts are set only at deploy time."""
+    """Declared in ``config.yaml`` with app-provided default replica counts."""
 
     component_id: str
     kind: str
     class_path: str
-    instances: int = 1  # placeholder; always overridden by deploy-time ``instances.yaml``
+    instances: int = 1
     route: str = ""
     expose_http: bool = False
     settings: dict[str, Any] = field(default_factory=dict)
@@ -54,7 +65,12 @@ def load_app_config(path: str | Path) -> AppConfig:
     app_cfg = _as_dict(raw.get("app"), label="app")
     platform_cfg = _as_dict(raw.get("platform"), label="platform")
     messaging_cfg = _as_dict(raw.get("messaging"), label="messaging")
-    kafka_cfg = _as_dict(messaging_cfg.get("kafka"), label="messaging.kafka")
+    kafka_cfg = {
+        **DEFAULT_KAFKA_CONFIG,
+        **_as_dict(messaging_cfg.get("kafka"), label="messaging.kafka"),
+    }
+    if os.getenv("PLATFORM_KAFKA_BOOTSTRAP_SERVERS"):
+        kafka_cfg["bootstrap_servers"] = os.environ["PLATFORM_KAFKA_BOOTSTRAP_SERVERS"]
     components_cfg = _as_dict(raw.get("components"), label="components")
 
     app_id = str(app_cfg.get("app_id", "app")).strip() or "app"
@@ -62,7 +78,11 @@ def load_app_config(path: str | Path) -> AppConfig:
     entrypoint_path = str(app_cfg.get("entrypoint_path", "/")).strip() or "/"
     if not entrypoint_path.startswith("/"):
         entrypoint_path = f"/{entrypoint_path}"
-    broker_mode = str(platform_cfg.get("broker", "local_mock")).strip() or "local_mock"
+    broker_mode = str(
+        os.getenv("PLATFORM_BROKER")
+        or os.getenv("PLATFORM_TRANSPORT")
+        or platform_cfg.get("broker", DEFAULT_BROKER_MODE)
+    ).strip() or DEFAULT_BROKER_MODE
 
     components: list[ComponentDefinition] = []
     for component_id, spec in components_cfg.items():
@@ -72,11 +92,6 @@ def load_app_config(path: str | Path) -> AppConfig:
                 f"components.{component_id} must not declare 'command'; "
                 "the platform starts components from class_path only."
             )
-        if "instances" in spec_map:
-            raise ValueError(
-                f"components.{component_id} must not declare 'instances'; "
-                "set replica counts at deploy time (API: instances map, persisted as instances.yaml)."
-            )
         class_path = str(spec_map.get("class_path", "")).strip()
         if not class_path:
             raise ValueError(f"components.{component_id}.class_path is required")
@@ -85,6 +100,11 @@ def load_app_config(path: str | Path) -> AppConfig:
             raise ValueError(
                 f"components.{component_id}.kind must be one of service, agent, tool"
             )
+        instances_raw = spec_map.get("instances", 1)
+        try:
+            instances = max(1, int(instances_raw))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"components.{component_id}.instances must be an integer") from exc
         route = str(spec_map.get("route", "")).strip()
         expose_http = bool(spec_map.get("expose_http", False))
         settings = _as_dict(spec_map.get("settings"), label=f"components.{component_id}.settings")
@@ -93,7 +113,7 @@ def load_app_config(path: str | Path) -> AppConfig:
                 component_id=str(component_id),
                 kind=kind,
                 class_path=class_path,
-                instances=1,
+                instances=instances,
                 route=route,
                 expose_http=expose_http,
                 settings=settings,

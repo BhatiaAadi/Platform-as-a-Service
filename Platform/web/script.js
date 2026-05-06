@@ -12,12 +12,9 @@ const fileName = $("#fileName");
 const btnInspect = $("#btnInspect");
 const btnBuild = $("#btnBuild");
 const btnDeployNew = $("#btnDeployNew");
-const btnPodMinus = $("#btnPodMinus");
-const btnPodPlus = $("#btnPodPlus");
-const podCountInput = $("#podCount");
+const btnDownloadTemplate = $("#btnDownloadTemplate");
 const deployMsg = $("#deployMsg");
 const componentList = $("#componentList");
-const podTopo = $("#podTopo");
 const appUrl = $("#appUrl");
 const deployTable = $("#deployTable");
 const noDeploy = $("#noDeploy");
@@ -33,6 +30,8 @@ const serviceScale = $("#serviceScale");
 const scaleMsg = $("#scaleMsg");
 const deployLbMetrics = $("#deployLbMetrics");
 const lbMetricsStatus = $("#lbMetricsStatus");
+const mongoStatusCard = $("#mongoStatusCard");
+const mongoSnapshots = $("#mongoSnapshots");
 
 // --- State ---
 let currentDeployment = null;
@@ -42,16 +41,19 @@ let selectedBuildId = null;
 let selectedDeployment = null;
 
 // --- Tabs ---
+function activateTab(tabName) {
+  tabBtns.forEach((b) => b.classList.toggle("active", b.dataset.tab === tabName));
+  tabs.forEach((t) => t.classList.remove("active"));
+  const target = document.getElementById("tab-" + tabName);
+  if (target) target.classList.add("active");
+}
+
 tabBtns.forEach((btn) => {
   btn.addEventListener("click", () => {
-    tabBtns.forEach((b) => b.classList.remove("active"));
-    tabs.forEach((t) => t.classList.remove("active"));
-    btn.classList.add("active");
-    const tabId = "tab-" + btn.dataset.tab;
-    const target = document.getElementById(tabId);
-    if (target) target.classList.add("active");
+    activateTab(btn.dataset.tab);
     if (btn.dataset.tab === "deployments") loadDeployments();
     if (btn.dataset.tab === "status") loadStatus();
+    if (btn.dataset.tab === "mongo") loadMongoRegistry();
   });
 });
 
@@ -92,6 +94,22 @@ function showMsg(el, text, color = "") {
   setTimeout(() => { el.textContent = ""; el.style.color = "var(--text-d)"; }, 8000);
 }
 
+async function readErrorMessage(res) {
+  const text = await res.text();
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed.detail === "string" && parsed.detail.trim()) {
+      return parsed.detail;
+    }
+    if (parsed && typeof parsed.error === "string" && parsed.error.trim()) {
+      return parsed.error;
+    }
+  } catch (_) {
+    // Fall back to plain text when the response body is not JSON.
+  }
+  return text || `Request failed with status ${res.status}`;
+}
+
 function setAppUrl(url) {
   if (!url) {
     appUrl.textContent = "n/a";
@@ -106,14 +124,16 @@ function buildPodReplicaRows(podAssignments) {
   const replicaCursor = {};
   const rows = [];
   (podAssignments || []).forEach((pod) => {
-    const podId = pod.id || `pod-${(pod.index || 0) + 1}`;
+    const podId = pod.pod_id || pod.node_id || pod.id || `pod-${(pod.index || rows.length) + 1}`;
     const services = Array.isArray(pod.services) ? pod.services : [];
     if (!services.length) {
       rows.push({
         podId,
+        nodeId: String(pod.node_id || ""),
         componentId: "(empty)",
         replicaLabel: "-",
-        serviceName: podId,
+        imageRef: String(pod.image_ref || ""),
+        artifactId: String(pod.artifact_id || ""),
         status: "pending",
       });
       return;
@@ -123,9 +143,11 @@ function buildPodReplicaRows(podAssignments) {
       replicaCursor[componentId] = (replicaCursor[componentId] || 0) + 1;
       rows.push({
         podId,
+        nodeId: String(pod.node_id || ""),
         componentId,
-        replicaLabel: `${componentId} #${replicaCursor[componentId]}`,
-        serviceName: String(svc.service_name || podId),
+        replicaLabel: `${componentId} #${String(svc.replica_index || replicaCursor[componentId])}`,
+        imageRef: String(svc.image_ref || pod.image_ref || ""),
+        artifactId: String(svc.artifact_id || pod.artifact_id || ""),
         status: String(svc.status || "pending"),
       });
     });
@@ -136,7 +158,7 @@ function buildPodReplicaRows(podAssignments) {
 function renderPodTopologyTable(podAssignments) {
   const rows = buildPodReplicaRows(podAssignments);
   if (!rows.length) return "<div class=\"text-muted\">No pod assignments available.</div>";
-  let html = "<table><thead><tr><th>Pod</th><th>Component</th><th>Replica</th><th>Container</th><th>Status</th></tr></thead><tbody>";
+  let html = "<table><thead><tr><th>Pod</th><th>VM</th><th>Component</th><th>Replica</th><th>Image</th><th>Artifact</th><th>Status</th></tr></thead><tbody>";
   rows.forEach((row) => {
     const isRunning = row.status.toLowerCase().startsWith("running");
     const badge = isRunning
@@ -144,9 +166,11 @@ function renderPodTopologyTable(podAssignments) {
       : `<span class=\"badge badge-amber\">${row.status}</span>`;
     html += `<tr>
       <td class=\"mono-link\">${row.podId}</td>
+      <td class=\"mono-link\">${row.nodeId || ""}</td>
       <td class=\"mono-link\">${row.componentId}</td>
       <td class=\"mono-link\">${row.replicaLabel}</td>
-      <td class=\"mono-link\">${row.serviceName}</td>
+      <td class=\"mono-link\">${row.imageRef || ""}</td>
+      <td class=\"mono-link\">${row.artifactId || ""}</td>
       <td>${badge}</td>
     </tr>`;
   });
@@ -159,27 +183,164 @@ function renderLbMetricsTable(lbMetrics) {
   if (!rows.length) return "<div class=\"text-muted\">No LB instances registered.</div>";
   let html = "<table><thead><tr><th>Target</th><th>Instance</th><th>Pod</th><th>RPS(1s)</th><th>Last Seen (s)</th></tr></thead><tbody>";
   rows.forEach((row) => {
+    const rps = row.rps_1s != null ? row.rps_1s : 0;
+    const lastSeen = row.last_seen_age_s != null ? row.last_seen_age_s : "";
     html += `<tr>
       <td class=\"mono-link\">${row.target || `${row.target_kind}.${row.target_name}`}</td>
       <td class=\"mono-link\">${row.instance_id || ""}</td>
       <td class=\"mono-link\">${row.pod_id || ""}</td>
-      <td class=\"mono-link\">${row.rps_1s ?? 0}</td>
-      <td class=\"mono-link\">${row.last_seen_age_s ?? ""}</td>
+      <td class=\"mono-link\">${rps}</td>
+      <td class=\"mono-link\">${lastSeen}</td>
     </tr>`;
   });
   html += "</tbody></table>";
   return html;
 }
 
-// --- Pod Count ---
-btnPodMinus.addEventListener("click", () => {
-  const v = parseInt(podCountInput.value) || 1;
-  if (v > 1) podCountInput.value = v - 1;
-});
-btnPodPlus.addEventListener("click", () => {
-  const v = parseInt(podCountInput.value) || 1;
-  if (v < 20) podCountInput.value = v + 1;
-});
+function renderInstanceEditor(components, counts) {
+  if (!components.length) {
+    return "<div class=\"text-muted\">No components available.</div>";
+  }
+  return components.map((c) => {
+    const count = counts[c.id] != null ? counts[c.id] : 0;
+    const fixed = Boolean(c.expose_http);
+    const control = fixed
+      ? `<span class=\"badge badge-muted\">fixed entrypoint</span>`
+      : `<div class=\"scale-controls\">
+          <button class=\"btn btn-sm\" data-step=\"${c.id}\" data-dir=\"down\">-</button>
+          <input class=\"input instance-input\" type=\"number\" min=\"0\" max=\"50\" value=\"${count}\" data-instance=\"${c.id}\"/>
+          <button class=\"btn btn-sm\" data-step=\"${c.id}\" data-dir=\"up\">+</button>
+          <button class=\"btn btn-sm btn-sm-g\" data-apply-instance=\"${c.id}\">Apply</button>
+        </div>`;
+    return `<div class=\"pod-svc instance-row\">
+      <span class=\"pod-svc-l\">${c.id}</span>
+      <span class=\"pod-rows\">${c.group || "component"}</span>
+      ${control}
+    </div>`;
+  }).join("");
+}
+
+function renderMongoStatus(status, error = "") {
+  if (!status) {
+    return "<div class=\"text-muted\">MongoDB status is unavailable.</div>";
+  }
+  const badge = status.ok
+    ? `<span class="badge badge-grn">connected</span>`
+    : `<span class="badge badge-amber">unavailable</span>`;
+  const extra = error ? `<div class="text-muted" style="margin-top:8px">${error}</div>` : "";
+  return `<div class="mongo-status">
+    <div class="pod-svc">
+      <span class="pod-svc-l">Connection</span>
+      ${badge}
+    </div>
+    <div class="pod-svc">
+      <span class="pod-svc-l">URI</span>
+      <span class="pod-rows">${status.uri || "n/a"}</span>
+    </div>
+    <div class="pod-svc">
+      <span class="pod-svc-l">Database</span>
+      <span class="pod-rows">${status.database || "n/a"}</span>
+    </div>
+    <div class="pod-svc">
+      <span class="pod-svc-l">Collection</span>
+      <span class="pod-rows">${status.collection || "deployment_snapshots"}</span>
+    </div>
+    <div class="pod-svc">
+      <span class="pod-svc-l">Snapshots</span>
+      <span class="pod-rows">${status.snapshot_count != null ? status.snapshot_count : "unknown"}</span>
+    </div>
+    <div class="text-muted" style="margin-top:8px">${status.message || "No status message."}</div>
+    ${extra}
+  </div>`;
+}
+
+function renderMongoSnapshots(snapshots) {
+  if (!snapshots.length) {
+    return "<div class=\"text-muted\">No deployment snapshots have been persisted yet.</div>";
+  }
+  return snapshots.map((snap) => {
+    const instances = snap.instances_yaml || JSON.stringify({ instances: snap.instances || {} }, null, 2);
+    const placements = snap.pod_yaml || JSON.stringify({ placements: snap.placements || [] }, null, 2);
+    const deploymentJson = snap.deployment_json || JSON.stringify(snap, null, 2);
+    return `<div class="mongo-snapshot">
+      <div class="pod-svc">
+        <span class="pod-svc-l">${snap.tenant_id || "tenant"}</span>
+        <span class="pod-rows">${snap.app_id || "app"} • ${(snap.build_id || "").slice(0, 12)}</span>
+      </div>
+      <div class="snapshot-grid">
+        <div>
+          <div class="comp-group-title">instances.yaml</div>
+          <div class="scroll-box light snapshot-box">${instances}</div>
+        </div>
+        <div>
+          <div class="comp-group-title">pod.yaml</div>
+          <div class="scroll-box light snapshot-box">${placements}</div>
+        </div>
+        <div>
+          <div class="comp-group-title">deployment.json</div>
+          <div class="scroll-box light snapshot-box">${deploymentJson}</div>
+        </div>
+      </div>
+    </div>`;
+  }).join("");
+}
+
+async function loadMongoRegistry() {
+  if (mongoStatusCard) {
+    mongoStatusCard.innerHTML = "<div class=\"text-muted\">Checking MongoDB registry...</div>";
+  }
+  if (mongoSnapshots) {
+    mongoSnapshots.innerHTML = "<div class=\"text-muted\">Loading snapshots...</div>";
+  }
+
+  try {
+    const res = await fetch(`${API}/api/registry/deployments`);
+    if (!res.ok) throw new Error(await readErrorMessage(res));
+    const data = await res.json();
+    if (mongoStatusCard) {
+      mongoStatusCard.innerHTML = renderMongoStatus(data.status, data.error || "");
+    }
+    if (mongoSnapshots) {
+      mongoSnapshots.innerHTML = renderMongoSnapshots(data.snapshots || []);
+    }
+  } catch (err) {
+    if (mongoStatusCard) {
+      mongoStatusCard.innerHTML = renderMongoStatus(null, `Failed to load registry: ${err.message}`);
+    }
+    if (mongoSnapshots) {
+      mongoSnapshots.innerHTML = "<div class=\"text-muted\">Could not load deployment snapshots.</div>";
+    }
+  }
+}
+
+// --- Download Template ---
+if (btnDownloadTemplate) {
+  btnDownloadTemplate.addEventListener("click", async () => {
+    try {
+      btnDownloadTemplate.disabled = true;
+      btnDownloadTemplate.textContent = "Downloading...";
+      const res = await fetch(`${API}/api/template-zip`);
+      if (!res.ok) throw new Error("Failed to download template");
+      
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "template_app.zip";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      
+      showMsg(deployMsg, "Template downloaded successfully", "grn");
+    } catch (err) {
+      showMsg(deployMsg, `Download failed: ${err.message}`, "red");
+    } finally {
+      btnDownloadTemplate.disabled = false;
+      btnDownloadTemplate.textContent = "Download Template";
+    }
+  });
+}
 
 // --- Inspect ---
 btnInspect.addEventListener("click", async () => {
@@ -192,7 +353,7 @@ btnInspect.addEventListener("click", async () => {
     const fd = new FormData();
     fd.append("file", fileDrop._file);
     const res = await fetch(`${API}/api/inspect`, { method: "POST", body: fd });
-    if (!res.ok) throw new Error(await res.text());
+    if (!res.ok) throw new Error(await readErrorMessage(res));
     const data = await res.json();
     currentDeployment = data;
     currentComponents = data.components || [];
@@ -220,10 +381,12 @@ function renderComponents(components) {
   for (const [group, comps] of Object.entries(groups)) {
     comps.forEach((c) => {
       const http = c.expose_http ? `<span class="badge badge-grn">HTTP</span>` : "";
+      const instances = `<span class="badge badge-muted">${c.instances || 1}x</span>`;
       const port = c.host_port ? `:${c.host_port}` : "";
       html += `<div class="comp-item">
         <span class="comp-item-name">${c.id}</span>
         <span class="comp-item-label">${c.label || ""}</span>
+        ${instances}
         ${http}
         ${port ? `<span class="badge badge-muted">${port}</span>` : ""}
       </div>`;
@@ -241,10 +404,8 @@ btnBuild.addEventListener("click", async () => {
   btnBuild.textContent = "Building...";
   showMsg(deployMsg, "Building images...");
 
-  const podCount = parseInt(podCountInput.value) || 1;
   const payload = {
     deployment_id: currentDeployment.deployment_id,
-    pod_count: podCount,
   };
 
   try {
@@ -253,12 +414,11 @@ btnBuild.addEventListener("click", async () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
-    if (!res.ok) throw new Error(await res.text());
+    if (!res.ok) throw new Error(await readErrorMessage(res));
     const data = await res.json();
     currentBuild = data;
-    showMsg(deployMsg, `Build ${data.build_id} complete (${data.image_count} images)`, "grn");
+    showMsg(deployMsg, `Build ${data.build_id} complete (${data.image_ref || "platform image"})`, "grn");
     btnDeployNew.disabled = false;
-    updatePodTopology();
   } catch (err) {
     showMsg(deployMsg, `Build failed: ${err.message}`, "red");
   } finally {
@@ -274,12 +434,9 @@ btnDeployNew.addEventListener("click", async () => {
   btnDeployNew.textContent = "Deploying...";
   showMsg(deployMsg, "Deploying...");
 
-  const podCount = parseInt(podCountInput.value) || 1;
   const payload = {
     build_id: currentBuild.build_id,
     deployment_id: currentDeployment.deployment_id,
-    pod_count: podCount,
-    machine_count: podCount,
   };
 
   try {
@@ -288,11 +445,13 @@ btnDeployNew.addEventListener("click", async () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
-    if (!res.ok) throw new Error(await res.text());
+    if (!res.ok) throw new Error(await readErrorMessage(res));
     const data = await res.json();
     showMsg(deployMsg, `Deployed! App ID: ${data.app_id}`, "grn");
     setAppUrl(data.orchestrator_api || data.main_url || "");
-    updatePodTopology();
+    activateTab("deployments");
+    await loadDeployments();
+    await loadDeploymentDetails(data.build_id);
     loadStatus();
   } catch (err) {
     showMsg(deployMsg, `Deploy failed: ${err.message}`, "red");
@@ -302,45 +461,11 @@ btnDeployNew.addEventListener("click", async () => {
   }
 });
 
-
-// --- Pod Topology ---
-function updatePodTopology() {
-  if (!currentComponents.length) return;
-  const podCount = Math.max(1, parseInt(podCountInput.value, 10) || 1);
-  const pods = Array.from({ length: podCount }, () => []);
-
-  currentComponents.forEach((c) => {
-    let target = 0;
-    let min = pods[0].length;
-    for (let i = 1; i < pods.length; i++) {
-      if (pods[i].length < min) {
-        min = pods[i].length;
-        target = i;
-      }
-    }
-    pods[target].push(c.id);
-  });
-
-  let html = "";
-  pods.forEach((items, index) => {
-    html += `<div class="pod-card"><div class="pod-name">pod-${index + 1}</div>`;
-    if (!items.length) {
-      html += `<div class="pod-svc"><span class="pod-svc-l">(empty)</span><span class="pod-rows">pod-${index + 1}</span></div>`;
-    } else {
-      items.forEach((id) => {
-        html += `<div class="pod-svc"><span class="pod-svc-l">${id}</span><span class="pod-rows">pod-${index + 1}</span></div>`;
-      });
-    }
-    html += `</div>`;
-  });
-  podTopo.innerHTML = html;
-}
-
 // --- Deployments ---
 async function loadDeployments() {
   try {
     const res = await fetch(`${API}/api/deployments`);
-    if (!res.ok) throw new Error(await res.text());
+    if (!res.ok) throw new Error(await readErrorMessage(res));
     const data = await res.json();
     const items = data.deployments || [];
 
@@ -354,7 +479,7 @@ async function loadDeployments() {
     deployTable.innerHTML = items.map((d) => {
       const statusBadge = d.active
         ? `<span class="badge badge-grn">Active</span>`
-        : `<span class="badge badge-muted">Built</span>`;
+        : `<span class="badge badge-muted">Deployed</span>`;
       const selectBtn = d.active
         ? `<span class="badge badge-grn">selected</span>`
         : `<button class="btn btn-sm btn-sm-g" data-select="${d.build_id}">Select</button>`;
@@ -408,7 +533,7 @@ async function loadDeploymentDetails(buildId) {
 
   try {
     const res = await fetch(`${API}/api/deployments/${buildId}`);
-    if (!res.ok) throw new Error(await res.text());
+    if (!res.ok) throw new Error(await readErrorMessage(res));
     const data = await res.json();
     const isActive = Boolean(data.active);
 
@@ -419,16 +544,17 @@ async function loadDeploymentDetails(buildId) {
       deployComponents.innerHTML = "<div class=\"text-muted\">No component metadata available.</div>";
     } else {
       deployComponents.innerHTML = comps.map((c) => {
+        const fixed = c.expose_http ? `<span class="badge badge-muted">entrypoint</span>` : "";
         return `<div class="pod-svc">
           <span class="pod-svc-l">${c.id}</span>
-          <span class="pod-rows">pod container</span>
-          <span class="badge badge-muted">single per pod</span>
+          <span class="pod-rows">${c.group || "component"}</span>
+          ${fixed}
         </div>`;
-      }).join("") + "<div class=\"text-muted\" style=\"margin-top:6px\">Per-component scaling is managed across pods.</div>";
+      }).join("") + "<div class=\"text-muted\" style=\"margin-top:6px\">Placement is managed by the platform.</div>";
     }
 
     if (!isActive) {
-      serviceScale.innerHTML = "<div class=\"text-muted\">Service scaling is available only for the active deployment.</div>";
+      serviceScale.innerHTML = "<div class=\"text-muted\">Instance changes are available only for the active deployment.</div>";
       deployPodTopo.innerHTML = "<div class=\"text-muted\">Pod topology is available only for the active deployment.</div>";
       if (deployLbMetrics) deployLbMetrics.innerHTML = "<div class=\"text-muted\">LB metrics are available only for the active deployment.</div>";
     } else {
@@ -447,42 +573,36 @@ async function loadDeploymentDetails(buildId) {
       deployPodTopo.innerHTML = renderPodTopologyTable(podAssignments);
       if (deployLbMetrics) deployLbMetrics.innerHTML = renderLbMetricsTable(statusData.lb_metrics || {});
 
-      serviceScale.innerHTML = comps.map((c) => {
-        const count = counts[c.id] || 0;
-        const scalable = !c.expose_http;
-        const canRemove = count > 0;
-        const btn = scalable
-          ? `<div class=\"btns\">
-              <button class=\"btn btn-sm btn-sm-g\" data-scale=\"${c.id}\" data-count=\"${count}\" data-dir=\"up\">+ Add</button>
-              <button class=\"btn btn-sm btn-sm-r\" data-scale=\"${c.id}\" data-count=\"${count}\" data-dir=\"down\" ${canRemove ? "" : "disabled"}>- Remove</button>
-            </div>`
-          : `<span class=\"badge badge-muted\">fixed</span>`;
-        return `<div class=\"pod-svc\">
-          <span class=\"pod-svc-l\">${c.id}</span>
-          <span class=\"pod-rows\">instances: ${count}</span>
-          ${btn}
-        </div>`;
-      }).join("");
+      serviceScale.innerHTML = renderInstanceEditor(comps, counts);
 
-      serviceScale.querySelectorAll("[data-scale]").forEach((btn) => {
+      serviceScale.querySelectorAll("[data-step]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const componentId = btn.dataset.step;
+          const input = serviceScale.querySelector(`[data-instance="${componentId}"]`);
+          if (!input) return;
+          const current = parseInt(input.value, 10) || 0;
+          const next = btn.dataset.dir === "down" ? Math.max(0, current - 1) : Math.min(50, current + 1);
+          input.value = String(next);
+        });
+      });
+
+      serviceScale.querySelectorAll("[data-apply-instance]").forEach((btn) => {
         btn.addEventListener("click", async () => {
-          const componentId = btn.dataset.scale;
-          const current = parseInt(btn.dataset.count, 10) || 0;
-          const direction = btn.dataset.dir || "up";
-          const target = direction === "down" ? Math.max(0, current - 1) : current + 1;
+          const componentId = btn.dataset.applyInstance;
+          const input = serviceScale.querySelector(`[data-instance="${componentId}"]`);
+          const rawValue = input ? input.value : "0";
+          const target = Math.max(0, parseInt(rawValue || "0", 10) || 0);
           btn.disabled = true;
-          showMsg(scaleMsg, `Scaling ${componentId} to ${target}...`);
+          showMsg(scaleMsg, `Setting ${componentId} to ${target} instances...`);
           try {
             const res = await fetch(`${API}/api/scale`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ component_id: componentId, replicas: target }),
             });
-            if (!res.ok) throw new Error(await res.text());
-            const payload = await res.json();
-            const lastEvent = (payload.events || [])[payload.events.length - 1];
-            const suffix = lastEvent && lastEvent.pod ? ` on ${lastEvent.pod}` : "";
-            showMsg(scaleMsg, `Scaled ${componentId} to ${target}${suffix}.`, "grn");
+            if (!res.ok) throw new Error(await readErrorMessage(res));
+            await res.json();
+            showMsg(scaleMsg, `${componentId} is now set to ${target} instances.`, "grn");
             loadDeploymentDetails(buildId);
             loadStatus();
           } catch (err) {
@@ -502,7 +622,7 @@ async function loadDeploymentDetails(buildId) {
 async function loadStatus() {
   try {
     const res = await fetch(`${API}/api/status`);
-    if (!res.ok) throw new Error(await res.text());
+    if (!res.ok) throw new Error(await readErrorMessage(res));
     const data = await res.json();
 
     // Events
@@ -568,7 +688,7 @@ async function loadStatus() {
 // --- Polling ---
 setInterval(() => {
   const activeTab = document.querySelector(".tab.active");
-  if (activeTab?.id === "tab-status") {
+  if (activeTab && activeTab.id === "tab-status") {
     loadStatus();
   }
 }, 5000);
