@@ -3,6 +3,7 @@
 Multi-tenant **control plane** + **installable SDK** for agentic applications shipped as a **zip** with declarative `config.yaml` and Python subclasses.
 
 **Full architecture:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)  
+**UI end-to-end testing (zip, ports, curl orchestrate):** [docs/UI_E2E_TESTING.md](docs/UI_E2E_TESTING.md)  
 **Cursor / agent rules:** [CLAUDE.md](CLAUDE.md)  
 **Historical roadmap:** [refactor.md](refactor.md)
 
