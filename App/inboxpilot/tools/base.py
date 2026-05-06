@@ -1,12 +1,7 @@
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
-from typing import Any
+from platform_sdk import BaseTool as SDKBaseTool
 
 
-class BaseTool(ABC):
-    name: str
-
-    @abstractmethod
-    def run(self, payload: dict[str, Any]) -> dict[str, Any]:
-        raise NotImplementedError
+class BaseTool(SDKBaseTool):
+    pass

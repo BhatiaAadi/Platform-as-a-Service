@@ -3,37 +3,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 import yaml
-
-
-def _has_explicit_port(url: str) -> bool:
-    parsed = urlparse(url)
-    try:
-        return parsed.port is not None
-    except ValueError as exc:
-        raise ValueError(f"Invalid service URL '{url}': {exc}") from exc
-
-
-def _validate_dynamic_config(data: dict[str, Any]) -> None:
-    if "ports" in data:
-        raise ValueError("config.yaml must not include a top-level 'ports' section")
-
-    app_cfg = data.get("app", {})
-    orchestrator_url = app_cfg.get("orchestrator_url")
-    if isinstance(orchestrator_url, str) and _has_explicit_port(orchestrator_url):
-        raise ValueError("app.orchestrator_url must not contain a hardcoded port")
-
-    for section in ("agents", "tools"):
-        section_data = data.get(section, {})
-        if not isinstance(section_data, dict):
-            continue
-        for name, raw_url in section_data.items():
-            if isinstance(raw_url, str) and _has_explicit_port(raw_url):
-                raise ValueError(
-                    f"{section}.{name} must not contain a hardcoded port; use host-only URL"
-                )
 
 
 def load_config(path: str | None = None) -> dict[str, Any]:
@@ -44,5 +15,4 @@ def load_config(path: str | None = None) -> dict[str, Any]:
         data = yaml.safe_load(handle) or {}
     if not isinstance(data, dict):
         raise ValueError("config.yaml must parse to a YAML mapping")
-    _validate_dynamic_config(data)
     return data

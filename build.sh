@@ -1,5 +1,7 @@
-export GROQ_API_KEY="GROQ_API_KEY_PLACEHOLDER"
-export PORT=8083
+#!/usr/bin/env bash
+set -euo pipefail
+
+export PORT="${PORT:-8080}"
 rm -rf Platform/data
-zip -r app.zip App/
+zip -r app.zip App/ >/dev/null
 ./run.sh

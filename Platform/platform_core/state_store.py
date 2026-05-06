@@ -3,6 +3,11 @@ from __future__ import annotations
 import json
 from typing import Any
 
+try:
+    from ..observability.telemetry_hub import emit_telemetry
+except ImportError:  # pragma: no cover - script execution fallback
+    from observability.telemetry_hub import emit_telemetry
+
 from .config import ACTIVE_FILE, CURRENT_FILE, DATA_DIR, STATUS_FILE
 
 
@@ -51,3 +56,12 @@ def append_status(step: str, detail: str | None = None) -> None:
         entry["detail"] = detail
     items.append(entry)
     save_status(items)
+    emit_telemetry(
+        component_type="Master",
+        tenant_id="system",
+        node_id="platform-service",
+        service="platform.status",
+        message=step,
+        status="info",
+        payload={"detail": detail} if detail else {},
+    )

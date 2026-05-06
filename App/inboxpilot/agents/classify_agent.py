@@ -1,49 +1,29 @@
 from __future__ import annotations
 
-from langgraph.prebuilt import create_react_agent
-
 from inboxpilot.agents.base import BaseAgent
-from inboxpilot.models import AgentRequest, AgentResponse
 
 
 class ClassifyAgent(BaseAgent):
-    name = "classify"
-
-    def __init__(self) -> None:
-        super().__init__()
-        model = self._build_model()
-        self._graph = create_react_agent(
-            model,
-            tools=[],
-            messages_modifier=(
-                "You classify inbound emails into one label only: meeting, billing, or general. "
-                "Respond with exactly one lowercase label and no extra text."
-            ),
-        )
-
     @staticmethod
-    def _normalize_label(value: str) -> str:
-        text = value.strip().lower()
-        if text in {"meeting", "billing", "general"}:
-            return text
-        if "meeting" in text:
+    def _normalize_label(subject: str, body: str) -> str:
+        text = f"{subject} {body}".strip().lower()
+        if any(token in text for token in ("meeting", "schedule", "availability", "calendar", "slot")):
             return "meeting"
-        if "billing" in text or "invoice" in text or "payment" in text:
+        if any(token in text for token in ("billing", "invoice", "payment", "refund", "receipt")):
             return "billing"
         return "general"
 
-    async def run(self, request: AgentRequest) -> AgentResponse:
-        prompt = (
-            f"Sender: {request.email.sender}\n"
-            f"Subject: {request.email.subject}\n"
-            f"Body: {request.email.body}"
+    async def handle(self, trace_id: str, payload: dict[str, object]) -> dict[str, object]:
+        email = payload.get("email", {})
+        if not isinstance(email, dict):
+            email = {}
+        category = self._normalize_label(
+            str(email.get("subject", "")),
+            str(email.get("body", "")),
         )
-        result = await self._graph.ainvoke({"messages": [("user", prompt)]})
-        messages = result.get("messages", [])
-        category = self._normalize_label(self._final_message_text(messages))
-        return AgentResponse(
-            trace_id=request.trace_id,
-            agent=self.name,
-            data={"category": category},
-            tool_calls=self._extract_tool_calls(messages),
-        )
+        return {
+            "trace_id": trace_id,
+            "agent": "classify",
+            "data": {"category": category},
+            "tool_calls": [],
+        }

@@ -3,69 +3,55 @@ from __future__ import annotations
 import uuid
 from typing import Any, TypedDict
 
-from langgraph.graph import END, START, StateGraph
-
-from inboxpilot.config_loader import load_config
-from inboxpilot.models import AgentRequest, EmailInput, OrchestratorResponse
-from inboxpilot.platform_kafka import KafkaInterfaceClient, load_kafka_interface_config
 from inboxpilot.state import WorkflowState
+from platform_sdk import BrokerClient
 
 
 class OrchestratorGraphState(TypedDict):
     trace_id: str
-    email: EmailInput
+    email: dict[str, Any]
     classify_result: dict[str, Any]
     fetch_result: dict[str, Any]
     respond_result: dict[str, Any]
 
 
 class Orchestrator:
-    def __init__(self, platform_client: KafkaInterfaceClient | None = None) -> None:
-        self._config = load_config()
-        self._platform = platform_client or KafkaInterfaceClient(
-            load_kafka_interface_config(self._config)
-        )
-        self._graph = self._build_graph()
-
-    def _build_graph(self):
-        graph = StateGraph(OrchestratorGraphState)
-        graph.add_node("run_classify", self._classify_node)
-        graph.add_node("run_fetch", self._fetch_node)
-        graph.add_node("run_respond", self._respond_node)
-        graph.add_edge(START, "run_classify")
-        graph.add_edge("run_classify", "run_fetch")
-        graph.add_edge("run_fetch", "run_respond")
-        graph.add_edge("run_respond", END)
-        return graph.compile()
+    def __init__(self, platform_client: BrokerClient) -> None:
+        self._platform = platform_client
 
     async def _classify_node(self, state: OrchestratorGraphState) -> dict[str, Any]:
-        request = AgentRequest(
-            trace_id=state["trace_id"], email=state["email"], context={}
-        ).model_dump()
-        response = await self._platform.call_agent("classify", state["trace_id"], request)
+        response = await self._platform.call_agent(
+            "classify",
+            state["trace_id"],
+            {"email": state["email"], "context": {}},
+        )
         await self._emit(state["trace_id"], "classify", response)
         return {"classify_result": response}
 
     async def _fetch_node(self, state: OrchestratorGraphState) -> dict[str, Any]:
-        request = AgentRequest(
-            trace_id=state["trace_id"],
-            email=state["email"],
-            context={"category": state["classify_result"].get("data", {}).get("category")},
-        ).model_dump()
-        response = await self._platform.call_agent("fetch", state["trace_id"], request)
+        response = await self._platform.call_agent(
+            "fetch",
+            state["trace_id"],
+            {
+                "email": state["email"],
+                "context": {"category": state["classify_result"].get("data", {}).get("category")},
+            },
+        )
         await self._emit(state["trace_id"], "fetch", response)
         return {"fetch_result": response}
 
     async def _respond_node(self, state: OrchestratorGraphState) -> dict[str, Any]:
-        request = AgentRequest(
-            trace_id=state["trace_id"],
-            email=state["email"],
-            context={
-                "category": state["classify_result"].get("data", {}).get("category"),
-                "thread": state["fetch_result"].get("data", {}).get("thread"),
+        response = await self._platform.call_agent(
+            "respond",
+            state["trace_id"],
+            {
+                "email": state["email"],
+                "context": {
+                    "category": state["classify_result"].get("data", {}).get("category"),
+                    "thread": state["fetch_result"].get("data", {}).get("thread"),
+                },
             },
-        ).model_dump()
-        response = await self._platform.call_agent("respond", state["trace_id"], request)
+        )
         await self._emit(state["trace_id"], "respond", response)
         return {"respond_result": response}
 
@@ -73,30 +59,28 @@ class Orchestrator:
     # Public entry point
     # ------------------------------------------------------------------
 
-    async def run(self, email: EmailInput) -> OrchestratorResponse:
+    async def run(self, email: dict[str, Any]) -> dict[str, Any]:
         trace_id = str(uuid.uuid4())
         state = WorkflowState(trace_id=trace_id)
 
-        graph_state = await self._graph.ainvoke(
-            {
-                "trace_id": trace_id,
-                "email": email,
-                "classify_result": {},
-                "fetch_result": {},
-                "respond_result": {},
-            }
-        )
+        graph_state: OrchestratorGraphState = {
+            "trace_id": trace_id,
+            "email": email,
+            "classify_result": {},
+            "fetch_result": {},
+            "respond_result": {},
+        }
+        graph_state.update(await self._classify_node(graph_state))
+        graph_state.update(await self._fetch_node(graph_state))
+        graph_state.update(await self._respond_node(graph_state))
 
         classify_response = graph_state["classify_result"]
         fetch_response = graph_state["fetch_result"]
         respond_response = graph_state["respond_result"]
 
-        state.add_event("classify", "agent", {"email": email.model_dump()}, classify_response)
+        state.add_event("classify", "agent", {"email": email}, classify_response)
         state.add_event(
-            "fetch",
-            "agent",
-            {"category": classify_response.get("data", {}).get("category")},
-            fetch_response,
+            "fetch", "agent", {"category": classify_response.get("data", {}).get("category")}, fetch_response
         )
         state.add_event(
             "respond",
@@ -108,11 +92,11 @@ class Orchestrator:
             respond_response,
         )
 
-        return OrchestratorResponse(
-            trace_id=trace_id,
-            steps=[event.model_dump() for event in state.events],
-            final_response=respond_response.get("data", {}),
-        )
+        return {
+            "trace_id": trace_id,
+            "steps": [event.model_dump() for event in state.events],
+            "final_response": respond_response.get("data", {}),
+        }
 
     async def _emit(self, trace_id: str, source: str, event: dict[str, Any]) -> None:
         await self._platform.emit_trace(trace_id, source, event)
