@@ -72,10 +72,27 @@
         <div class="text-muted" id="podTopo" style="margin-top:10px">Deploy an app to see pod assignments.</div>
       </div>
 
+      <div class="card">
+        <h2 class="card-title">Worker Pool (VMs)</h2>
+        <div id="workerPool" class="text-muted" style="margin-top:10px">Deploy an app to see worker assignments.</div>
+      </div>
 
       <div class="card">
-        <h2 class="card-title">Deployed App URL</h2>
-        <div id="appUrl" class="mono-link text-muted">n/a</div>
+        <h2 class="card-title">Orchestrate Endpoint</h2>
+        <div id="appUrl" class="mono-link text-muted" style="word-break:break-all">n/a</div>
+        <div id="orchestratePanel" style="display:none;margin-top:12px">
+          <div class="form-group">
+            <label>Request Body (JSON)</label>
+            <textarea id="orchBody" class="input" rows="4" style="width:100%;font-family:var(--mono);font-size:12px;resize:vertical">{
+  "sender": "alice@test.com",
+  "subject": "Schedule meeting",
+  "body": "Can we find a slot?"
+}</textarea>
+          </div>
+          <button class="btn btn-sm btn-primary" id="btnOrchestrate" style="margin-top:8px">Send Request</button>
+          <div class="msg" id="orchMsg"></div>
+          <div class="scroll-box light" id="orchResult" style="margin-top:8px;display:none"></div>
+        </div>
       </div>
     </div>
 
@@ -130,6 +147,11 @@
       <div class="card">
         <h2 class="card-title">Events</h2>
         <div class="scroll-box" id="eventsBox">No events yet.</div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">Worker Pool (VMs)</h2>
+        <div id="workersStatus" class="text-muted">Deploy an app to see worker nodes.</div>
       </div>
 
       <div class="card">

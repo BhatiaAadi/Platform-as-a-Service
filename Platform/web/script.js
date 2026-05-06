@@ -19,10 +19,17 @@ const deployMsg = $("#deployMsg");
 const componentList = $("#componentList");
 const podTopo = $("#podTopo");
 const appUrl = $("#appUrl");
+const workerPool = $("#workerPool");
+const orchestratePanel = $("#orchestratePanel");
+const orchBody = $("#orchBody");
+const btnOrchestrate = $("#btnOrchestrate");
+const orchMsg = $("#orchMsg");
+const orchResult = $("#orchResult");
 const deployTable = $("#deployTable");
 const noDeploy = $("#noDeploy");
 const eventsBox = $("#eventsBox");
 const instancesBox = $("#instancesBox");
+const workersStatus = $("#workersStatus");
 const logsBox = $("#logsBox");
 const deployDetails = $("#deployDetails");
 const deployMeta = $("#deployMeta");
@@ -92,14 +99,55 @@ function showMsg(el, text, color = "") {
   setTimeout(() => { el.textContent = ""; el.style.color = "var(--text-d)"; }, 8000);
 }
 
+let currentOrchUrl = null;
+
 function setAppUrl(url) {
   if (!url) {
     appUrl.textContent = "n/a";
     appUrl.classList.add("text-muted");
+    orchestratePanel.style.display = "none";
+    currentOrchUrl = null;
     return;
   }
-  appUrl.innerHTML = `<a href="${url}" target="_blank" rel="noreferrer">${url}</a>`;
+  appUrl.innerHTML = `<code style="user-select:all;cursor:text">${url}</code> <span class="badge badge-muted" style="cursor:pointer" onclick="navigator.clipboard.writeText('${url}')">copy</span>`;
   appUrl.classList.remove("text-muted");
+  orchestratePanel.style.display = "block";
+  currentOrchUrl = url;
+}
+
+function renderWorkers(workers) {
+  if (!workers || !workers.length) return "<div class=\"text-muted\">No workers available.</div>";
+  let html = "<table><thead><tr><th>VM / Worker</th><th>Tenants</th><th>Components</th><th>Replicas</th><th>Status</th></tr></thead><tbody>";
+  workers.forEach((w) => {
+    const nodeId = w.node_id || "unknown";
+    const tenants = w.tenants || {};
+    const tenantIds = Object.keys(tenants);
+    if (!tenantIds.length) {
+      html += `<tr>
+        <td class="mono-link">${nodeId}</td>
+        <td class="text-muted">—</td>
+        <td class="text-muted">—</td>
+        <td class="text-muted">0</td>
+        <td><span class="badge badge-muted">idle</span></td>
+      </tr>`;
+      return;
+    }
+    tenantIds.forEach((tid) => {
+      const tenant = tenants[tid];
+      const components = tenant.components || {};
+      const compIds = Object.keys(components);
+      const totalReplicas = compIds.reduce((sum, cid) => sum + (Array.isArray(components[cid]) ? components[cid].length : 0), 0);
+      html += `<tr>
+        <td class="mono-link">${nodeId}</td>
+        <td class="mono-link">${tid}</td>
+        <td>${compIds.length > 0 ? compIds.map(c => `<span class="badge badge-muted" style="margin:1px">${c}</span>`).join(" ") : "—"}</td>
+        <td class="mono-link">${totalReplicas}</td>
+        <td><span class="badge badge-grn">running</span></td>
+      </tr>`;
+    });
+  });
+  html += "</tbody></table>";
+  return html;
 }
 
 function buildPodReplicaRows(podAssignments) {
@@ -293,6 +341,7 @@ btnDeployNew.addEventListener("click", async () => {
     showMsg(deployMsg, `Deployed! App ID: ${data.app_id}`, "grn");
     setAppUrl(data.orchestrator_api || data.main_url || "");
     updatePodTopology();
+    loadWorkers();
     loadStatus();
   } catch (err) {
     showMsg(deployMsg, `Deploy failed: ${err.message}`, "red");
@@ -302,6 +351,34 @@ btnDeployNew.addEventListener("click", async () => {
   }
 });
 
+
+// --- Orchestrate ---
+btnOrchestrate.addEventListener("click", async () => {
+  if (!currentOrchUrl) return;
+  btnOrchestrate.disabled = true;
+  btnOrchestrate.textContent = "Sending...";
+  orchResult.style.display = "none";
+  showMsg(orchMsg, "Sending request...");
+  try {
+    let body;
+    try { body = JSON.parse(orchBody.value); } catch (e) { throw new Error("Invalid JSON in request body"); }
+    const res = await fetch(currentOrchUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error(await res.text());
+    const data = await res.json();
+    orchResult.textContent = JSON.stringify(data, null, 2);
+    orchResult.style.display = "block";
+    showMsg(orchMsg, "Response received!", "grn");
+  } catch (err) {
+    showMsg(orchMsg, `Request failed: ${err.message}`, "red");
+  } finally {
+    btnOrchestrate.disabled = false;
+    btnOrchestrate.textContent = "Send Request";
+  }
+});
 
 // --- Pod Topology ---
 function updatePodTopology() {
@@ -498,6 +575,19 @@ async function loadDeploymentDetails(buildId) {
   }
 }
 
+// --- Workers ---
+async function loadWorkers() {
+  try {
+    const res = await fetch(`${API}/api/status`);
+    if (!res.ok) return;
+    const data = await res.json();
+    const workers = data.workers || [];
+    if (workerPool) workerPool.innerHTML = renderWorkers(workers);
+  } catch (err) {
+    console.error("Failed to load workers:", err);
+  }
+}
+
 // --- Status ---
 async function loadStatus() {
   try {
@@ -515,6 +605,11 @@ async function loadStatus() {
         }).join("")
       : "No events yet.";
 
+    // Workers / VMs
+    const workers = data.workers || [];
+    if (workersStatus) workersStatus.innerHTML = renderWorkers(workers);
+    if (workerPool) workerPool.innerHTML = renderWorkers(workers);
+
     // Pod Assignments
     const podAssignments = data.pod_assignments || [];
     const instances = data.instances || [];
@@ -523,7 +618,6 @@ async function loadStatus() {
       podHtml = renderPodTopologyTable(podAssignments);
       instancesBox.innerHTML = podHtml;
     } else if (instances.length) {
-      // Fallback: show instances table if no pod assignments
       let instHtml = "<table><thead><tr><th>ID</th><th>Label</th><th>Group</th><th>Service</th><th>Status</th><th>Replicas</th></tr></thead><tbody>";
       instances.forEach((i) => {
         const statusText = String(i.status || "unknown");
@@ -548,17 +642,17 @@ async function loadStatus() {
       lbMetricsStatus.innerHTML = renderLbMetricsTable(data.lb_metrics || {});
     }
 
-    // URLs
-    if (data.orchestrator_api) setAppUrl(data.orchestrator_api);
-    else if (data.main_url) setAppUrl(data.main_url);
+    // URLs (only set if not already set from deploy)
+    if (!currentOrchUrl) {
+      if (data.orchestrator_api) setAppUrl(data.orchestrator_api);
+      else if (data.main_url) setAppUrl(data.main_url);
+    }
 
     // Logs
-    if (data.current) {
-      const logRes = await fetch(`${API}/api/logs`);
-      if (logRes.ok) {
-        const logData = await logRes.json();
-        logsBox.textContent = logData.lines.join("\n") || "No logs yet.";
-      }
+    const logRes = await fetch(`${API}/api/logs`);
+    if (logRes.ok) {
+      const logData = await logRes.json();
+      logsBox.textContent = logData.lines.join("\n") || "No logs yet.";
     }
   } catch (err) {
     console.error("Failed to load status:", err);
