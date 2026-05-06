@@ -61,6 +61,7 @@ tabBtns.forEach((btn) => {
     if (target) target.classList.add("active");
     if (btn.dataset.tab === "deployments") loadDeployments();
     if (btn.dataset.tab === "status") loadStatus();
+    if (btn.dataset.tab === "mongodb") loadMongoDB();
   });
 });
 
@@ -119,7 +120,7 @@ function setAppUrl(url) {
 
 function renderWorkers(workers) {
   if (!workers || !workers.length) return "<div class=\"text-muted\">No workers available.</div>";
-  let html = "<table><thead><tr><th>VM / Worker</th><th>Tenant</th><th>Container</th><th>Components</th><th>Replicas</th><th>Status</th></tr></thead><tbody>";
+  let html = "<div class=\"table-wrap\"><table><thead><tr><th>VM / Worker</th><th>Tenant</th><th>Container</th><th>Components</th><th>Replicas</th><th>Status</th></tr></thead><tbody>";
   workers.forEach((w) => {
     const nodeId = w.node_id || "unknown";
     const tenants = w.tenants || {};
@@ -153,14 +154,14 @@ function renderWorkers(workers) {
       </tr>`;
     });
   });
-  html += "</tbody></table>";
+  html += "</tbody></table></div>";
   return html;
 }
 
 function renderContainers(containers, dockerAvailable) {
   if (!dockerAvailable) return "<div class=\"text-muted\">Docker not available — VMs run in-process.</div>";
   if (!containers || !containers.length) return "<div class=\"text-muted\">No VM containers running. Deploy an app to spawn VMs.</div>";
-  let html = "<table><thead><tr><th>Container ID</th><th>Name</th><th>Image</th><th>Status</th></tr></thead><tbody>";
+  let html = "<div class=\"table-wrap\"><table><thead><tr><th>Container ID</th><th>Name</th><th>Image</th><th>Status</th></tr></thead><tbody>";
   containers.forEach((c) => {
     const statusLower = (c.status || "").toLowerCase();
     const isUp = statusLower.startsWith("up");
@@ -174,7 +175,7 @@ function renderContainers(containers, dockerAvailable) {
       <td>${badge}</td>
     </tr>`;
   });
-  html += "</tbody></table>";
+  html += "</tbody></table></div>";
   return html;
 }
 
@@ -212,7 +213,7 @@ function buildPodReplicaRows(podAssignments) {
 function renderPodTopologyTable(podAssignments) {
   const rows = buildPodReplicaRows(podAssignments);
   if (!rows.length) return "<div class=\"text-muted\">No pod assignments available.</div>";
-  let html = "<table><thead><tr><th>Pod</th><th>Component</th><th>Replica</th><th>Container</th><th>Status</th></tr></thead><tbody>";
+  let html = "<div class=\"table-wrap\"><table><thead><tr><th>Pod</th><th>Component</th><th>Replica</th><th>Container</th><th>Status</th></tr></thead><tbody>";
   rows.forEach((row) => {
     const isRunning = row.status.toLowerCase().startsWith("running");
     const badge = isRunning
@@ -226,14 +227,14 @@ function renderPodTopologyTable(podAssignments) {
       <td>${badge}</td>
     </tr>`;
   });
-  html += "</tbody></table>";
+  html += "</tbody></table></div>";
   return html;
 }
 
 function renderLbMetricsTable(lbMetrics) {
   const rows = (lbMetrics && lbMetrics.instances) ? lbMetrics.instances : [];
   if (!rows.length) return "<div class=\"text-muted\">No LB instances registered.</div>";
-  let html = "<table><thead><tr><th>Target</th><th>Instance</th><th>Pod</th><th>RPS(1s)</th><th>Last Seen (s)</th></tr></thead><tbody>";
+  let html = "<div class=\"table-wrap\"><table><thead><tr><th>Target</th><th>Instance</th><th>Pod</th><th>RPS(1s)</th><th>Last Seen (s)</th></tr></thead><tbody>";
   rows.forEach((row) => {
     html += `<tr>
       <td class=\"mono-link\">${row.target || `${row.target_kind}.${row.target_name}`}</td>
@@ -243,7 +244,7 @@ function renderLbMetricsTable(lbMetrics) {
       <td class=\"mono-link\">${row.last_seen_age_s ?? ""}</td>
     </tr>`;
   });
-  html += "</tbody></table>";
+  html += "</tbody></table></div>";
   return html;
 }
 
@@ -655,7 +656,7 @@ async function loadStatus() {
       podHtml = renderPodTopologyTable(podAssignments);
       instancesBox.innerHTML = podHtml;
     } else if (instances.length) {
-      let instHtml = "<table><thead><tr><th>ID</th><th>Label</th><th>Group</th><th>Service</th><th>Status</th><th>Replicas</th></tr></thead><tbody>";
+      let instHtml = "<div class=\"table-wrap\"><table><thead><tr><th>ID</th><th>Label</th><th>Group</th><th>Service</th><th>Status</th><th>Replicas</th></tr></thead><tbody>";
       instances.forEach((i) => {
         const statusText = String(i.status || "unknown");
         const statusBadge = statusText.toLowerCase().startsWith("running")
@@ -670,7 +671,7 @@ async function loadStatus() {
           <td>${i.running_replicas}/${i.replicas}</td>
         </tr>`;
       });
-      instHtml += "</tbody></table>";
+      instHtml += "</tbody></table></div>";
       instancesBox.innerHTML = instHtml;
     } else {
       instancesBox.innerHTML = "Deploy an app to see instances.";
@@ -693,6 +694,152 @@ async function loadStatus() {
     }
   } catch (err) {
     console.error("Failed to load status:", err);
+  }
+}
+
+// --- MongoDB ---
+const mongoStatus = $("#mongoStatus");
+const mongoBuilds = $("#mongoBuilds");
+const mongoSnapshots = $("#mongoSnapshots");
+const mongoEvents = $("#mongoEvents");
+
+async function loadMongoDB() {
+  if (mongoStatus) mongoStatus.textContent = "Checking MongoDB registry...";
+  if (mongoBuilds) mongoBuilds.innerHTML = "Loading builds...";
+  if (mongoSnapshots) mongoSnapshots.innerHTML = "Loading snapshots...";
+  if (mongoEvents) mongoEvents.innerHTML = "Loading events...";
+
+  // 1. Connection status
+  try {
+    const statusRes = await fetch(`${API}/api/registry/status`);
+    const statusData = await statusRes.json();
+    if (mongoStatus) {
+      if (statusData.connected) {
+        const cols = statusData.collections || {};
+        mongoStatus.innerHTML = `<span style="color:var(--grn)">Connected</span> to <code>${statusData.database}</code> at <code>${statusData.uri}</code><br>`
+          + `<span class="text-muted" style="font-size:12px">`
+          + `${cols.deployment_snapshots || 0} snapshots · ${cols.build_artifacts || 0} builds · ${cols.platform_events || 0} events</span>`;
+      } else {
+        mongoStatus.innerHTML = `<span style="color:var(--red)">Disconnected</span> — ${statusData.error || "unknown error"}<br>`
+          + `<span class="text-muted" style="font-size:12px">URI: ${statusData.uri}</span>`;
+      }
+    }
+  } catch (err) {
+    if (mongoStatus) {
+      mongoStatus.innerHTML = `<span style="color:var(--red)">Error</span>: ${err.message}`;
+    }
+  }
+
+  // 2. Build artifacts
+  try {
+    const buildRes = await fetch(`${API}/api/registry/builds`);
+    if (buildRes.ok) {
+      const buildData = await buildRes.json();
+      const builds = buildData.builds || [];
+      if (!builds.length) {
+        if (mongoBuilds) mongoBuilds.innerHTML = `<div class="text-muted">No builds yet. Upload and build an app to populate this.</div>`;
+      } else {
+        let html = `<div class="table-wrap"><table><thead><tr><th>Build ID</th><th>App ID</th><th>Entrypoint</th><th>Components</th><th>Broker</th><th>Created</th></tr></thead><tbody>`;
+        builds.forEach((b) => {
+          const comps = (b.components || []).map(c => c.component_id || c).join(", ");
+          html += `<tr>
+            <td class="mono-link">${b.build_id || "—"}</td>
+            <td class="mono-link">${b.app_id || "—"}</td>
+            <td class="mono-link">${b.entrypoint || "—"}</td>
+            <td style="font-size:12px">${comps || "—"}</td>
+            <td class="mono-link">${b.broker_mode || "—"}</td>
+            <td class="mono-link">${b.created_at ? b.created_at.replace("T", " ").slice(0, 19) : "—"}</td>
+          </tr>`;
+        });
+        html += `</tbody></table></div>`;
+        if (mongoBuilds) mongoBuilds.innerHTML = html;
+      }
+    } else {
+      if (mongoBuilds) mongoBuilds.innerHTML = `<div class="text-muted">Could not load builds (${buildRes.status}).</div>`;
+    }
+  } catch (err) {
+    if (mongoBuilds) mongoBuilds.innerHTML = `<div class="text-muted">Error loading builds: ${err.message}</div>`;
+  }
+
+  // 3. Deployment snapshots
+  try {
+    const snapRes = await fetch(`${API}/api/registry/deployments`);
+    if (snapRes.ok) {
+      const snapData = await snapRes.json();
+      const snapshots = snapData.snapshots || [];
+      if (!snapshots.length) {
+        if (mongoSnapshots) mongoSnapshots.innerHTML = `<div class="text-muted">No deployment snapshots yet. Deploy an app to see snapshots here.</div>`;
+      } else {
+        let html = `<div class="table-wrap"><table><thead><tr><th>Tenant</th><th>App ID</th><th>Build ID</th><th>Entrypoint</th><th>Instances</th><th>Pods</th><th>Updated</th></tr></thead><tbody>`;
+        snapshots.forEach((s) => {
+          const instances = s.instances || {};
+          const placements = s.placements || [];
+          const instStr = Object.entries(instances).map(([k, v]) => `${k}: ${v}`).join(", ") || "—";
+          const podCount = placements.filter(p => (p.services || []).length > 0).length;
+          const updated = s.updated_at ? s.updated_at.replace("T", " ").slice(0, 19) : "—";
+          html += `<tr>
+            <td class="mono-link">${s.tenant_id || "—"}</td>
+            <td class="mono-link">${s.app_id || "—"}</td>
+            <td class="mono-link">${(s.build_id || "").slice(0, 12)}</td>
+            <td class="mono-link">${s.entrypoint || "—"}</td>
+            <td style="font-size:12px">${instStr}</td>
+            <td class="mono-link">${podCount}</td>
+            <td class="mono-link">${updated}</td>
+          </tr>`;
+        });
+        html += `</tbody></table></div>`;
+
+        snapshots.forEach((s, idx) => {
+          html += `<details style="margin-top:12px;border:1px solid var(--border);border-radius:8px;padding:10px">`;
+          html += `<summary style="cursor:pointer;font-weight:500;font-size:13px">${s.tenant_id || "snapshot-" + idx} — ${s.app_id || "?"}</summary>`;
+          if (s.instances_yaml) html += `<div style="margin-top:8px"><div class="comp-group-title">instances.yaml</div><pre class="scroll-box" style="max-height:150px;white-space:pre;word-break:normal">${s.instances_yaml}</pre></div>`;
+          if (s.pod_yaml) html += `<div style="margin-top:8px"><div class="comp-group-title">pod.yaml</div><pre class="scroll-box" style="max-height:200px;white-space:pre;word-break:normal">${s.pod_yaml}</pre></div>`;
+          if (s.deployment_json) html += `<div style="margin-top:8px"><div class="comp-group-title">deployment.json</div><pre class="scroll-box" style="max-height:250px;white-space:pre;word-break:normal">${s.deployment_json}</pre></div>`;
+          html += `</details>`;
+        });
+        if (mongoSnapshots) mongoSnapshots.innerHTML = html;
+      }
+    } else {
+      if (mongoSnapshots) mongoSnapshots.innerHTML = `<div class="text-muted">Could not load snapshots (${snapRes.status}).</div>`;
+    }
+  } catch (err) {
+    if (mongoSnapshots) mongoSnapshots.innerHTML = `<div class="text-muted">Error: ${err.message}</div>`;
+  }
+
+  // 4. Event log
+  try {
+    const evtRes = await fetch(`${API}/api/registry/events`);
+    if (evtRes.ok) {
+      const evtData = await evtRes.json();
+      const events = evtData.events || [];
+      if (!events.length) {
+        if (mongoEvents) mongoEvents.innerHTML = `<div class="text-muted">No events yet. Build, deploy, or scale an app to generate events.</div>`;
+      } else {
+        let html = `<div class="table-wrap"><table><thead><tr><th>Timestamp</th><th>Event</th><th>Tenant</th><th>Details</th></tr></thead><tbody>`;
+        events.forEach((e) => {
+          const ts = e.timestamp ? e.timestamp.replace("T", " ").slice(0, 19) : "—";
+          const evtBadge = e.event_type === "deploy"
+            ? `<span class="badge badge-grn">${e.event_type}</span>`
+            : e.event_type === "scale"
+            ? `<span class="badge badge-amber">${e.event_type}</span>`
+            : `<span class="badge badge-muted">${e.event_type}</span>`;
+          const detail = e.detail || {};
+          const detailStr = Object.entries(detail).map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`).join(", ") || "—";
+          html += `<tr>
+            <td class="mono-link">${ts}</td>
+            <td>${evtBadge}</td>
+            <td class="mono-link">${e.tenant_id || "—"}</td>
+            <td style="font-size:12px">${detailStr}</td>
+          </tr>`;
+        });
+        html += `</tbody></table></div>`;
+        if (mongoEvents) mongoEvents.innerHTML = html;
+      }
+    } else {
+      if (mongoEvents) mongoEvents.innerHTML = `<div class="text-muted">Could not load events (${evtRes.status}).</div>`;
+    }
+  } catch (err) {
+    if (mongoEvents) mongoEvents.innerHTML = `<div class="text-muted">Error: ${err.message}</div>`;
   }
 }
 

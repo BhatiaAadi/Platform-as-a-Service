@@ -16,6 +16,7 @@
     <button class="nav-tab active" data-tab="overview">Deploy</button>
     <button class="nav-tab" data-tab="deployments">Deployments</button>
     <button class="nav-tab" data-tab="status">Status</button>
+    <button class="nav-tab" data-tab="mongodb">MongoDB</button>
   </div>
 </nav>
 
@@ -25,11 +26,39 @@
   <div id="tab-overview" class="tab active">
     <div class="col">
 
+      <!-- App Structure Requirements -->
       <div class="card">
         <div class="card-dots">
           <span class="dot c-red"></span><span class="dot c-amber"></span><span class="dot c-grn"></span>
         </div>
-        <h2 class="card-title" style="margin-top:20px">Deploy an App</h2>
+        <h2 class="card-title" style="margin-top:20px">App Structure Requirements</h2>
+        <p class="card-desc">Your app zip must contain:</p>
+        <pre class="scroll-box" style="max-height:180px;margin-top:10px;white-space:pre;word-break:normal">my_app/
+├── config.yaml           # Required: app config, components, broker settings
+├── requirements.txt      # Required: Python dependencies
+└── my_package/
+    ├── __init__.py
+    ├── service.py
+    ├── agent.py
+    └── tools/
+        ├── __init__.py
+        └── my_tool.py</pre>
+        <div style="margin-top:12px">
+          <div class="comp-group-title">Critical Requirements</div>
+          <ul style="margin:6px 0 0 18px;font-size:13px;color:var(--text-d);line-height:1.7">
+            <li>Python classes only — no shell commands or scripts</li>
+            <li><code>config.yaml</code> must define components with <code>class_path</code> (e.g. <code>my_package.service.MyService</code>)</li>
+            <li>DO NOT include <code>instances</code> key in config — set replica counts via Deploy API</li>
+            <li>Each component must reference a valid Python class that inherits from platform SDK base classes</li>
+            <li><code>entrypoint</code> must reference a component defined in config</li>
+          </ul>
+        </div>
+        <a href="/api/template" download="app-template.zip" class="btn btn-sm btn-primary" style="margin-top:14px;display:inline-block;text-decoration:none">Download Template</a>
+      </div>
+
+      <!-- Deploy card -->
+      <div class="card">
+        <h2 class="card-title">Deploy an App</h2>
         <p class="card-desc">Upload a project zip, inspect components, build, and deploy.</p>
 
         <div class="form-group">
@@ -111,12 +140,14 @@
       </div>
       <h2 class="card-title" style="margin-top:20px">Deployments</h2>
       <p class="card-desc">All deployed and build images stored from previous deployments.</p>
-      <table>
-        <thead>
-          <tr><th></th><th>App ID</th><th>Build ID</th><th>Status</th><th>Created</th><th></th></tr>
-        </thead>
-        <tbody id="deployTable"></tbody>
-      </table>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th></th><th>App ID</th><th>Build ID</th><th>Status</th><th>Created</th><th></th></tr>
+          </thead>
+          <tbody id="deployTable"></tbody>
+        </table>
+      </div>
       <div class="text-muted" id="noDeploy" style="margin-top:30px">No deployments yet.</div>
 
       <hr class="divider"/>
@@ -180,6 +211,38 @@
         </div>
         <h2 class="card-title" style="margin-top:20px">Logs</h2>
         <div class="scroll-box light" id="logsBox">No logs yet.</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MONGODB TAB -->
+  <div id="tab-mongodb" class="tab">
+    <div class="col">
+      <div class="card full">
+        <div class="card-dots">
+          <span class="dot c-red"></span><span class="dot c-amber"></span><span class="dot c-grn"></span>
+        </div>
+        <h2 class="card-title" style="margin-top:20px">MongoDB Registry</h2>
+        <p class="card-desc">Shows what the platform is persisting to MongoDB as deployments and scaling events happen.</p>
+        <div id="mongoStatus" class="msg" style="margin-top:10px">Checking MongoDB registry...</div>
+      </div>
+
+      <div class="card full">
+        <h2 class="card-title">Build Artifacts</h2>
+        <p class="card-desc">Builds registered in the platform repository (survive server restarts).</p>
+        <div id="mongoBuilds" class="text-muted" style="margin-top:10px">Loading builds...</div>
+      </div>
+
+      <div class="card full">
+        <h2 class="card-title">Deployment Snapshots</h2>
+        <p class="card-desc">Latest deployment state per tenant with instances and pod placements.</p>
+        <div id="mongoSnapshots" class="text-muted" style="margin-top:10px">Loading snapshots...</div>
+      </div>
+
+      <div class="card full">
+        <h2 class="card-title">Event Log</h2>
+        <p class="card-desc">Chronological log of build, deploy, and scale events.</p>
+        <div id="mongoEvents" class="text-muted" style="margin-top:10px">Loading events...</div>
       </div>
     </div>
   </div>

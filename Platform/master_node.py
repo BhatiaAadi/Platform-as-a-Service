@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import tempfile
@@ -18,9 +19,13 @@ from platform_sdk.telemetry import emit_telemetry, read_telemetry
 try:
     from .worker_node import WorkerNode
     from . import vm_manager
+    from . import registry_store
 except ImportError:  # pragma: no cover - script execution fallback
     from worker_node import WorkerNode
     import vm_manager  # type: ignore[no-redef]
+    import registry_store  # type: ignore[no-redef]
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
@@ -80,6 +85,20 @@ class MasterNode:
             config_summary=summary,
         )
         self._artifacts[build_id] = artifact
+        try:
+            registry_store.persist_build_artifact(
+                build_id=build_id,
+                app_id=artifact.app_id,
+                artifact_path=str(destination),
+                config_summary=summary,
+            )
+            registry_store.log_event(
+                event_type="build",
+                tenant_id="system",
+                detail={"build_id": build_id, "app_id": artifact.app_id},
+            )
+        except Exception:
+            log.warning("MongoDB: failed to persist build %s", build_id, exc_info=True)
         emit_telemetry(
             component_type="Master",
             tenant_id="system",
@@ -123,11 +142,14 @@ class MasterNode:
         self._deployments[tenant_id] = summary
         self._write_deployment_files(summary)
         try:
-            from .registry_store import persist_deployment_snapshot
-
-            persist_deployment_snapshot(summary)
+            registry_store.persist_deployment_snapshot(summary)
+            registry_store.log_event(
+                event_type="deploy",
+                tenant_id=tenant_id,
+                detail={"build_id": build_id, "app_id": summary["app_id"], "instances": desired},
+            )
         except Exception:
-            pass
+            log.warning("MongoDB: failed to persist deploy for %s", tenant_id, exc_info=True)
         emit_telemetry(
             component_type="Master",
             tenant_id=tenant_id,
@@ -187,11 +209,14 @@ class MasterNode:
         deployment["placements"] = self._placements_payload(self._current_placements(tenant_id))
         self._write_deployment_files(deployment)
         try:
-            from .registry_store import persist_deployment_snapshot
-
-            persist_deployment_snapshot(deployment)
+            registry_store.persist_deployment_snapshot(deployment)
+            registry_store.log_event(
+                event_type="scale",
+                tenant_id=tenant_id,
+                detail={"component_id": component_id, "replicas": replicas},
+            )
         except Exception:
-            pass
+            log.warning("MongoDB: failed to persist scale for %s", tenant_id, exc_info=True)
         emit_telemetry(
             component_type="Master",
             tenant_id=tenant_id,

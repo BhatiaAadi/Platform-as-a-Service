@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import io
 import os
+import zipfile
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 
 try:
     from .observability.telemetry_hub import read_telemetry
@@ -114,6 +116,30 @@ async def script_js() -> FileResponse:
     return FileResponse(
         Path(__file__).resolve().parent / "web" / "script.js",
         media_type="application/javascript",
+    )
+
+
+TEMPLATE_DIR = Path(__file__).resolve().parents[1] / "demos" / "empty_app_template"
+
+
+@app.get("/api/template")
+async def download_template() -> StreamingResponse:
+    """Zip the demos/empty_app_template directory and stream it as a download."""
+    if not TEMPLATE_DIR.is_dir():
+        raise HTTPException(status_code=404, detail="Template directory not found")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for path in sorted(TEMPLATE_DIR.rglob("*")):
+            if path.is_dir() or "__pycache__" in path.parts:
+                continue
+            if path.name == "README.md":
+                continue
+            zf.write(path, path.relative_to(TEMPLATE_DIR))
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/zip",
+        headers={"Content-Disposition": "attachment; filename=app-template.zip"},
     )
 
 
@@ -313,7 +339,7 @@ async def orchestrate_tenant(tenant_id: str, payload: dict[str, Any]) -> dict[st
 
 @app.get("/api/registry/deployments")
 async def registry_deployments() -> dict[str, Any]:
-    """Latest deployment snapshots persisted to MongoDB (requires ``MONGODB_URI``)."""
+    """Latest deployment snapshots persisted to MongoDB."""
     try:
         from .registry_store import list_deployment_snapshots
     except ImportError:  # pragma: no cover
@@ -322,6 +348,42 @@ async def registry_deployments() -> dict[str, Any]:
         return {"snapshots": list_deployment_snapshots()}
     except Exception as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/api/registry/builds")
+async def registry_builds() -> dict[str, Any]:
+    """Build artifacts stored in MongoDB."""
+    try:
+        from .registry_store import list_build_artifacts
+    except ImportError:  # pragma: no cover
+        from registry_store import list_build_artifacts
+    try:
+        return {"builds": list_build_artifacts()}
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/api/registry/events")
+async def registry_events() -> dict[str, Any]:
+    """Platform event log (deploy, scale, stop)."""
+    try:
+        from .registry_store import list_events
+    except ImportError:  # pragma: no cover
+        from registry_store import list_events
+    try:
+        return {"events": list_events()}
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/api/registry/status")
+async def registry_status() -> dict[str, Any]:
+    """MongoDB connection health and collection stats."""
+    try:
+        from .registry_store import check_connection
+    except ImportError:  # pragma: no cover
+        from registry_store import check_connection
+    return check_connection()
 
 
 def main() -> None:
