@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
 try:
@@ -30,6 +31,12 @@ MASTER = MasterNode(
 )
 
 app = FastAPI(title="Agentic App Platform")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 app.state.uploads = {}
 app.state.builds = {}
 app.state.active_tenant = ""
@@ -188,6 +195,8 @@ async def status() -> dict[str, Any]:
         "current": None,
         "events": load_status(),
         "workers": active_deployment["workers"],
+        "containers": active_deployment.get("containers", []),
+        "docker_available": active_deployment.get("docker_available", False),
     }
     if deployment:
         payload["instances"] = _deployment_instances(deployment)
@@ -271,6 +280,26 @@ async def scale(payload: dict[str, Any]) -> dict[str, Any]:
         "replicas": replicas,
         "pod_assignments": deployment["placements"],
         "instances": _deployment_instances(deployment),
+    }
+
+
+@app.get("/api/tenants/{tenant_id}/orchestrate")
+async def orchestrate_tenant_info(tenant_id: str) -> dict[str, Any]:
+    """Informational GET so clicking the link in a browser doesn't return 405."""
+    deployment = MASTER._deployments.get(tenant_id)
+    if deployment is None:
+        raise HTTPException(status_code=404, detail=f"Unknown tenant '{tenant_id}'")
+    return {
+        "tenant_id": tenant_id,
+        "app_id": deployment["app_id"],
+        "entrypoint": deployment["entrypoint"],
+        "method": "POST",
+        "hint": "Send a POST request with a JSON body to invoke the orchestrator.",
+        "example_body": {
+            "sender": "alice@test.com",
+            "subject": "Schedule meeting",
+            "body": "Can we find a slot?",
+        },
     }
 
 

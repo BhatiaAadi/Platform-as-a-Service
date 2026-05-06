@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,6 +11,13 @@ from platform_sdk.broker import LocalMockManager, get_local_mock_manager
 from platform_sdk.config import AppConfig, ComponentDefinition
 from platform_sdk.runtime import RuntimeLoader
 from platform_sdk.telemetry import emit_telemetry
+
+try:
+    from . import vm_manager
+except ImportError:  # pragma: no cover
+    import vm_manager  # type: ignore[no-redef]
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
@@ -37,6 +45,7 @@ class WorkerNode:
             mock_manager=self._mock_manager,
         )
         self._tenants: dict[str, dict[str, Any]] = {}
+        self._vms: dict[str, vm_manager.VMInfo] = {}
 
     async def deploy(
         self,
@@ -58,6 +67,8 @@ class WorkerNode:
                 replicas=replicas,
             )
 
+        self._sync_vm(tenant_id)
+
         emit_telemetry(
             component_type="Worker",
             tenant_id=tenant_id,
@@ -77,6 +88,7 @@ class WorkerNode:
             for replica in list(replicas):
                 await replica.instance.stop()
         tenant["components"].clear()
+        self._stop_vm(tenant_id)
         emit_telemetry(
             component_type="Worker",
             tenant_id=tenant_id,
@@ -101,6 +113,7 @@ class WorkerNode:
             replica = replicas.pop()
             await replica.instance.stop()
             count -= 1
+        self._sync_vm(tenant_id)
 
     async def add_component_replicas(
         self,
@@ -120,6 +133,7 @@ class WorkerNode:
             component_id=component_id,
             replicas=current + count,
         )
+        self._sync_vm(tenant_id)
 
     def local_replica_count(self, tenant_id: str, component_id: str) -> int:
         tenant = self._tenants.get(tenant_id)
@@ -134,6 +148,7 @@ class WorkerNode:
             tenant = self._tenants.get(current_tenant)
             if not tenant:
                 continue
+            vm = self._vms.get(current_tenant)
             payload["tenants"][current_tenant] = {
                 "app_id": tenant["config"].app_id,
                 "entrypoint": tenant["config"].entrypoint,
@@ -143,8 +158,54 @@ class WorkerNode:
                     ]
                     for component_id, replicas in tenant["components"].items()
                 },
+                "container_id": vm.container_id if vm else None,
+                "container_name": vm.container_name if vm else None,
             }
         return payload
+
+    # ------------------------------------------------------------------
+    # Docker VM lifecycle
+    # ------------------------------------------------------------------
+
+    def _sync_vm(self, tenant_id: str) -> None:
+        """Create or update the Docker container for this worker + tenant."""
+        tenant = self._tenants.get(tenant_id)
+        if not tenant:
+            return
+        config: AppConfig = tenant["config"]
+        comp_info = [
+            {
+                "component_id": cid,
+                "kind": next(
+                    (d.kind for d in config.components if d.component_id == cid),
+                    "unknown",
+                ),
+                "replicas": len(replicas),
+            }
+            for cid, replicas in tenant["components"].items()
+            if replicas
+        ]
+        if not comp_info:
+            self._stop_vm(tenant_id)
+            return
+
+        vm = vm_manager.start_vm(
+            worker_id=self.node_id,
+            tenant_id=tenant_id,
+            app_id=config.app_id,
+            components=comp_info,
+        )
+        if vm:
+            self._vms[tenant_id] = vm
+
+    def _stop_vm(self, tenant_id: str) -> None:
+        vm = self._vms.pop(tenant_id, None)
+        if vm:
+            vm_manager.stop_vm(vm.container_name)
+
+    # ------------------------------------------------------------------
+    # Internal helpers
+    # ------------------------------------------------------------------
 
     async def _prepare_tenant(self, *, tenant_id: str, artifact_path: str | Path) -> None:
         tenant_root = self._root_dir / tenant_id

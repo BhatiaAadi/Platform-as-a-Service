@@ -1,0 +1,7 @@
+FROM python:3.11-slim
+
+WORKDIR /vm
+
+COPY Platform/vm_worker_entry.py ./entry.py
+
+CMD ["python", "entry.py"]

@@ -17,8 +17,10 @@ from platform_sdk.telemetry import emit_telemetry, read_telemetry
 
 try:
     from .worker_node import WorkerNode
+    from . import vm_manager
 except ImportError:  # pragma: no cover - script execution fallback
     from worker_node import WorkerNode
+    import vm_manager  # type: ignore[no-redef]
 
 
 @dataclass(slots=True)
@@ -53,6 +55,7 @@ class MasterNode:
         ]
         self._artifacts: dict[str, BuildArtifact] = {}
         self._deployments: dict[str, dict[str, Any]] = {}
+        self._docker_ok = vm_manager.build_vm_image()
 
     @property
     def workers(self) -> list[WorkerNode]:
@@ -234,6 +237,8 @@ class MasterNode:
         return {
             "deployments": deployments,
             "workers": [worker.status(tenant_id) for worker in self._workers],
+            "containers": vm_manager.list_vms(),
+            "docker_available": self._docker_ok,
             "telemetry": read_telemetry(limit=300, tenant_id=tenant_id),
         }
 

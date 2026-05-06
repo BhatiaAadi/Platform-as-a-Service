@@ -30,6 +30,8 @@ const noDeploy = $("#noDeploy");
 const eventsBox = $("#eventsBox");
 const instancesBox = $("#instancesBox");
 const workersStatus = $("#workersStatus");
+const containersOverview = $("#containersOverview");
+const containersStatus = $("#containersStatus");
 const logsBox = $("#logsBox");
 const deployDetails = $("#deployDetails");
 const deployMeta = $("#deployMeta");
@@ -117,7 +119,7 @@ function setAppUrl(url) {
 
 function renderWorkers(workers) {
   if (!workers || !workers.length) return "<div class=\"text-muted\">No workers available.</div>";
-  let html = "<table><thead><tr><th>VM / Worker</th><th>Tenants</th><th>Components</th><th>Replicas</th><th>Status</th></tr></thead><tbody>";
+  let html = "<table><thead><tr><th>VM / Worker</th><th>Tenant</th><th>Container</th><th>Components</th><th>Replicas</th><th>Status</th></tr></thead><tbody>";
   workers.forEach((w) => {
     const nodeId = w.node_id || "unknown";
     const tenants = w.tenants || {};
@@ -125,6 +127,7 @@ function renderWorkers(workers) {
     if (!tenantIds.length) {
       html += `<tr>
         <td class="mono-link">${nodeId}</td>
+        <td class="text-muted">—</td>
         <td class="text-muted">—</td>
         <td class="text-muted">—</td>
         <td class="text-muted">0</td>
@@ -137,14 +140,39 @@ function renderWorkers(workers) {
       const components = tenant.components || {};
       const compIds = Object.keys(components);
       const totalReplicas = compIds.reduce((sum, cid) => sum + (Array.isArray(components[cid]) ? components[cid].length : 0), 0);
+      const ctrId = tenant.container_id || "";
+      const ctrName = tenant.container_name || "";
+      const ctrDisplay = ctrId ? `<span class="badge badge-grn" title="${ctrName}">${ctrId}</span>` : `<span class="badge badge-amber">in-process</span>`;
       html += `<tr>
         <td class="mono-link">${nodeId}</td>
         <td class="mono-link">${tid}</td>
+        <td>${ctrDisplay}</td>
         <td>${compIds.length > 0 ? compIds.map(c => `<span class="badge badge-muted" style="margin:1px">${c}</span>`).join(" ") : "—"}</td>
         <td class="mono-link">${totalReplicas}</td>
         <td><span class="badge badge-grn">running</span></td>
       </tr>`;
     });
+  });
+  html += "</tbody></table>";
+  return html;
+}
+
+function renderContainers(containers, dockerAvailable) {
+  if (!dockerAvailable) return "<div class=\"text-muted\">Docker not available — VMs run in-process.</div>";
+  if (!containers || !containers.length) return "<div class=\"text-muted\">No VM containers running. Deploy an app to spawn VMs.</div>";
+  let html = "<table><thead><tr><th>Container ID</th><th>Name</th><th>Image</th><th>Status</th></tr></thead><tbody>";
+  containers.forEach((c) => {
+    const statusLower = (c.status || "").toLowerCase();
+    const isUp = statusLower.startsWith("up");
+    const badge = isUp
+      ? `<span class="badge badge-grn">${c.status}</span>`
+      : `<span class="badge badge-amber">${c.status}</span>`;
+    html += `<tr>
+      <td class="mono-link">${c.container_id || ""}</td>
+      <td class="mono-link">${c.name || ""}</td>
+      <td class="mono-link">${c.image || ""}</td>
+      <td>${badge}</td>
+    </tr>`;
   });
   html += "</tbody></table>";
   return html;
@@ -583,6 +611,9 @@ async function loadWorkers() {
     const data = await res.json();
     const workers = data.workers || [];
     if (workerPool) workerPool.innerHTML = renderWorkers(workers);
+    const containers = data.containers || [];
+    const dockerOk = Boolean(data.docker_available);
+    if (containersOverview) containersOverview.innerHTML = renderContainers(containers, dockerOk);
   } catch (err) {
     console.error("Failed to load workers:", err);
   }
@@ -609,6 +640,12 @@ async function loadStatus() {
     const workers = data.workers || [];
     if (workersStatus) workersStatus.innerHTML = renderWorkers(workers);
     if (workerPool) workerPool.innerHTML = renderWorkers(workers);
+
+    // Docker Containers
+    const containers = data.containers || [];
+    const dockerOk = Boolean(data.docker_available);
+    if (containersStatus) containersStatus.innerHTML = renderContainers(containers, dockerOk);
+    if (containersOverview) containersOverview.innerHTML = renderContainers(containers, dockerOk);
 
     // Pod Assignments
     const podAssignments = data.pod_assignments || [];
