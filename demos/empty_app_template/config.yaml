@@ -1,0 +1,18 @@
+app:
+  app_id: "demo-empty"
+  entrypoint: "echo"
+  entrypoint_path: "/echo"
+platform:
+  broker: "local_mock"
+
+messaging:
+  request_topic: "platform.requests"
+  response_topic: "platform.responses"
+  trace_topic: "platform.trace"
+  kafka:
+    bootstrap_servers: "kafka:9092"
+
+components:
+  echo:
+    kind: "service"
+    class_path: "your_pkg.service.EchoService"

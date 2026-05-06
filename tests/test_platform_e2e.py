@@ -162,6 +162,33 @@ class TestPhase2SDK:
     2.3 Refactored app uses SDK base classes
     """
 
+    def test_config_yaml_rejects_instances_field(self, tmp_path: Path) -> None:
+        """Replica counts belong in deploy-time ``instances.yaml``, not in artefact YAML."""
+        from platform_sdk.config import load_app_config
+
+        bad = tmp_path / "bad.yaml"
+        bad.write_text(
+            """
+app:
+  app_id: "x"
+  entrypoint: "svc"
+platform: {broker: local_mock}
+messaging:
+  request_topic: a
+  response_topic: b
+  trace_topic: c
+  kafka: {bootstrap_servers: kafka:9092}
+components:
+  svc:
+    kind: service
+    class_path: mod.Svc
+    instances: 2
+""",
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="instances"):
+            load_app_config(bad)
+
     def test_sdk_config_parsing(self) -> None:
         """SDK can parse config.yaml and produce AppConfig with component list."""
         from platform_sdk.config import load_app_config
@@ -208,6 +235,7 @@ class TestPhase2SDK:
                 return {"count": CounterTool.call_count, "instance": self.context.instance_id}
 
         async def scenario() -> None:
+            app_cfg = {"app": {"app_id": "demo-app"}}
             instances = []
             for i in range(3):
                 tool = CounterTool(
@@ -217,6 +245,7 @@ class TestPhase2SDK:
                         component_id="counter",
                         instance_id=f"counter-{i}",
                         component_kind="tool",
+                        app_config=app_cfg,
                     ),
                     mock_manager=manager,
                 )
@@ -224,7 +253,7 @@ class TestPhase2SDK:
                 instances.append(tool)
 
             client = BrokerClient(
-                BrokerSettings(mode="local_mock", tenant_id="t-broker"),
+                BrokerSettings(mode="local_mock", tenant_id="t-broker", app_id="demo-app"),
                 mock_manager=manager,
             )
 
@@ -239,7 +268,9 @@ class TestPhase2SDK:
             for inst in reversed(instances):
                 await inst.stop()
 
-            registered = manager.instances(tenant_id="t-broker", component_kind="tool", component_name="counter")
+            registered = manager.instances(
+                tenant_id="t-broker", app_id="demo-app", component_kind="tool", component_name="counter"
+            )
             assert len(registered) == 0
 
         asyncio.run(scenario())
@@ -325,6 +356,7 @@ class TestPhase3ComputePool:
 
             response = await manager.call(
                 tenant_id="tenant-w",
+                app_id="inboxpilot",
                 component_kind="agent",
                 component_name="classify",
                 trace_id="trace-w1",
@@ -729,14 +761,12 @@ class TestPlatformServiceAPI:
                     "component_id": "orchestrator",
                     "kind": "service",
                     "class_path": "x.OrchestratorService",
-                    "instances": 1,
                     "expose_http": True,
                 },
                 {
                     "component_id": "classify",
                     "kind": "agent",
                     "class_path": "x.ClassifyAgent",
-                    "instances": 2,
                 },
             ]
         }
@@ -745,7 +775,9 @@ class TestPlatformServiceAPI:
         assert rows[0]["id"] == "orchestrator"
         assert rows[0]["group"] == "service"
         assert rows[0]["expose_http"] is True
-        assert rows[1]["instances"] == 2
+        assert rows[0]["instances"] is None
+        assert rows[0]["instances_set_at_deploy"] is True
+        assert rows[1]["instances_set_at_deploy"] is True
 
     def test_deployment_instances_formatting(self) -> None:
         from Platform.platform_service import _deployment_instances

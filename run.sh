@@ -6,5 +6,6 @@ if [ ! -d ".venv" ]; then
 fi
 
 . .venv/bin/activate
+pip install -e .
 pip install -r Platform/requirements.txt
 python -m Platform.platform_service

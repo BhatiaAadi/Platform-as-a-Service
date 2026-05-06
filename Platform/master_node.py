@@ -10,7 +10,7 @@ from typing import Any
 
 import yaml
 
-from platform_sdk.broker import BrokerClient, BrokerSettings, LocalMockManager, get_local_mock_manager
+from platform_sdk.broker import LocalMockManager, PlatformClient, PlatformTransportSettings, get_local_mock_manager
 from platform_sdk.config import AppConfig, load_app_config
 from platform_sdk.runtime import RuntimeLoader
 from platform_sdk.telemetry import emit_telemetry, read_telemetry
@@ -119,6 +119,12 @@ class MasterNode:
         }
         self._deployments[tenant_id] = summary
         self._write_deployment_files(summary)
+        try:
+            from .registry_store import persist_deployment_snapshot
+
+            persist_deployment_snapshot(summary)
+        except Exception:
+            pass
         emit_telemetry(
             component_type="Master",
             tenant_id=tenant_id,
@@ -177,6 +183,12 @@ class MasterNode:
         deployment["instances"][component_id] = replicas
         deployment["placements"] = self._placements_payload(self._current_placements(tenant_id))
         self._write_deployment_files(deployment)
+        try:
+            from .registry_store import persist_deployment_snapshot
+
+            persist_deployment_snapshot(deployment)
+        except Exception:
+            pass
         emit_telemetry(
             component_type="Master",
             tenant_id=tenant_id,
@@ -198,8 +210,12 @@ class MasterNode:
         deployment = self._deployments.get(tenant_id)
         if deployment is None:
             raise KeyError(f"Unknown tenant '{tenant_id}'")
-        client = BrokerClient(
-            BrokerSettings(mode="local_mock", tenant_id=tenant_id),
+        client = PlatformClient(
+            PlatformTransportSettings(
+                mode="local_mock",
+                tenant_id=tenant_id,
+                app_id=str(deployment["app_id"]),
+            ),
             node_id="master",
             mock_manager=self._mock_manager,
         )
@@ -273,11 +289,12 @@ class MasterNode:
         config_summary: dict[str, Any],
         overrides: dict[str, int] | None,
     ) -> dict[str, int]:
-        desired = {item["component_id"]: int(item["instances"]) for item in config_summary["components"]}
-        if not overrides:
-            return desired
-        for component_id, value in overrides.items():
-            desired[component_id] = max(0, int(value))
+        """Replica counts come only from the deploy API (persisted as ``instances.yaml``)."""
+        component_ids = [str(item["component_id"]) for item in config_summary["components"]]
+        desired = {cid: 1 for cid in component_ids}
+        if overrides:
+            for component_id, value in overrides.items():
+                desired[component_id] = max(0, int(value))
         return desired
 
     def _write_deployment_files(self, deployment: dict[str, Any]) -> None:
@@ -307,7 +324,6 @@ class MasterNode:
                     "component_id": item.component_id,
                     "kind": item.kind,
                     "class_path": item.class_path,
-                    "instances": item.instances,
                     "route": item.route,
                     "expose_http": item.expose_http,
                 }

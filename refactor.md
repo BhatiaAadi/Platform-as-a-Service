@@ -35,7 +35,7 @@ This document outlines the step-by-step roadmap for refactoring the platform int
 - [ ] **2.3 Refactor App 1 & App 2**
   - Remove all `.sh` and `docker-compose` references.
   - Rewrite `config.yaml` to purely declare class paths (e.g., `class_path: inboxpilot.agents.classify_agent.ClassifyAgent`).
-  - Remove `if/else` factory routing in `agent_service.py` and have agents extend the new SDK base classes.
+  - Consolidate agent construction: agents extend the SDK base classes directly (no separate factory module).
   - *Testing Strategy:* Run the refactored app locally using the SDK's local mock mode. Verify functionality via the observability logs.
 
 ## Phase 3: The Simulated Platform Compute Pool

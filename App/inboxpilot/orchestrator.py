@@ -4,7 +4,7 @@ import uuid
 from typing import Any, TypedDict
 
 from inboxpilot.state import WorkflowState
-from platform_sdk import BrokerClient
+from platform_sdk import PlatformClient
 
 
 class OrchestratorGraphState(TypedDict):
@@ -16,7 +16,7 @@ class OrchestratorGraphState(TypedDict):
 
 
 class Orchestrator:
-    def __init__(self, platform_client: BrokerClient) -> None:
+    def __init__(self, platform_client: PlatformClient) -> None:
         self._platform = platform_client
 
     async def _classify_node(self, state: OrchestratorGraphState) -> dict[str, Any]:

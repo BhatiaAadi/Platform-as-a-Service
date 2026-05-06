@@ -9,10 +9,10 @@ from fastapi.responses import FileResponse
 
 try:
     from .observability.telemetry_hub import read_telemetry
-    from .platform_core.state_store import append_status, load_status
+    from .status_store import append_status, load_status
 except ImportError:  # pragma: no cover - script execution fallback
     from observability.telemetry_hub import read_telemetry
-    from platform_core.state_store import append_status, load_status
+    from status_store import append_status, load_status
 
 try:
     from .master_node import MasterNode
@@ -54,7 +54,8 @@ def _component_rows(summary: dict[str, Any]) -> list[dict[str, Any]]:
                 "group": item["kind"],
                 "service_name": item["component_id"],
                 "class_path": item["class_path"],
-                "instances": item["instances"],
+                "instances": None,
+                "instances_set_at_deploy": True,
                 "expose_http": bool(item.get("expose_http")),
             }
         )
@@ -279,6 +280,19 @@ async def orchestrate_tenant(tenant_id: str, payload: dict[str, Any]) -> dict[st
         return await MASTER.invoke_entrypoint(tenant_id=tenant_id, payload=payload)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/registry/deployments")
+async def registry_deployments() -> dict[str, Any]:
+    """Latest deployment snapshots persisted to MongoDB (requires ``MONGODB_URI``)."""
+    try:
+        from .registry_store import list_deployment_snapshots
+    except ImportError:  # pragma: no cover
+        from registry_store import list_deployment_snapshots
+    try:
+        return {"snapshots": list_deployment_snapshots()}
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 def main() -> None:

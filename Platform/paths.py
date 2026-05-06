@@ -1,9 +1,11 @@
+"""Filesystem and environment paths for the control plane."""
+
 from __future__ import annotations
 
 import os
 from pathlib import Path
 
-DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+DATA_DIR = Path(__file__).resolve().parent / "data"
 UPLOADS_DIR = DATA_DIR / "uploads"
 DEPLOYMENTS_DIR = DATA_DIR / "deployments"
 RUNTIME_DIR = DATA_DIR / "runtime"

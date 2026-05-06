@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .base import BaseComponent, ComponentContext, new_component_context
-from .broker import BrokerClient, BrokerSettings, LocalMockManager, get_local_mock_manager
+from .broker import LocalMockManager, PlatformClient, PlatformTransportSettings, get_local_mock_manager
 from .config import AppConfig, ComponentDefinition, load_app_config
 
 
@@ -73,10 +73,11 @@ class RuntimeLoader:
             component_config=definition.settings,
             state_root=self._state_root,
         )
-        broker = BrokerClient(
-            BrokerSettings(
+        broker = PlatformClient(
+            PlatformTransportSettings(
                 mode=app_config.broker_mode,
                 tenant_id=self._tenant_id,
+                app_id=app_config.app_id,
                 bootstrap_servers=str(app_config.kafka.get("bootstrap_servers", "localhost:9092")),
                 request_topic=str(app_config.raw.get("messaging", {}).get("request_topic", "platform.requests")),
                 response_topic=str(app_config.raw.get("messaging", {}).get("response_topic", "platform.responses")),

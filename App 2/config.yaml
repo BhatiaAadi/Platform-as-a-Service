@@ -20,36 +20,29 @@ components:
   orchestrator:
     kind: "service"
     class_path: "inboxpilot.services.orchestrator_service.OrchestratorService"
-    instances: 1
     expose_http: true
     route: "/orchestrate"
 
   classify:
     kind: "agent"
     class_path: "inboxpilot.agents.classify_agent.ClassifyAgent"
-    instances: 1
 
   fetch:
     kind: "agent"
     class_path: "inboxpilot.agents.fetch_agent.FetchAgent"
-    instances: 1
 
   respond:
     kind: "agent"
     class_path: "inboxpilot.agents.respond_agent.RespondAgent"
-    instances: 1
 
   calendar:
     kind: "tool"
     class_path: "inboxpilot.tools.calendar_tool.CalendarTool"
-    instances: 1
 
   imap:
     kind: "tool"
     class_path: "inboxpilot.tools.imap_tool.ImapTool"
-    instances: 1
 
   draft:
     kind: "tool"
     class_path: "inboxpilot.tools.draft_tool.DraftTool"
-    instances: 1

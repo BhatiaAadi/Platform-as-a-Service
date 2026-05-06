@@ -1,41 +1,16 @@
+"""JSON status timeline for the web UI (and telemetry on each append)."""
+
 from __future__ import annotations
 
 import json
 from typing import Any
 
 try:
-    from ..observability.telemetry_hub import emit_telemetry
-except ImportError:  # pragma: no cover - script execution fallback
+    from .observability.telemetry_hub import emit_telemetry
+except ImportError:  # pragma: no cover
     from observability.telemetry_hub import emit_telemetry
 
-from .config import ACTIVE_FILE, CURRENT_FILE, DATA_DIR, STATUS_FILE
-
-
-def load_active() -> dict[str, Any] | None:
-    if not ACTIVE_FILE.exists():
-        return None
-    return json.loads(ACTIVE_FILE.read_text(encoding="utf-8"))
-
-
-def save_active(data: dict[str, Any]) -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    ACTIVE_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
-
-
-def load_current() -> dict[str, Any] | None:
-    if not CURRENT_FILE.exists():
-        return None
-    return json.loads(CURRENT_FILE.read_text(encoding="utf-8"))
-
-
-def save_current(data: dict[str, Any]) -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    CURRENT_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
-
-
-def clear_current() -> None:
-    if CURRENT_FILE.exists():
-        CURRENT_FILE.unlink()
+from .paths import DATA_DIR, STATUS_FILE
 
 
 def load_status() -> list[dict[str, Any]]:

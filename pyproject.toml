@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "platform-sdk"
+version = "0.2.0"
+description = "Client SDK for the agentic platform: base components, transport (local mock / Kafka), telemetry, and runtime loading."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Proprietary" }
+authors = [{ name = "InboxPilot Platform" }]
+dependencies = [
+    "PyYAML>=6.0",
+]
+
+[project.optional-dependencies]
+kafka = ["aiokafka>=0.11"]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "httpx>=0.27", "fastapi>=0.111", "uvicorn>=0.30"]
+
+[project.urls]
+Homepage = "https://example.com/platform"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["platform_sdk*"]
+
+[tool.setuptools.package-data]
+platform_sdk = ["py.typed"]

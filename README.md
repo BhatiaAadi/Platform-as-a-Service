@@ -1,76 +1,132 @@
 # InboxPilot Agentic AI
 
-This repository now runs as a simulated multi-tenant platform:
+Multi-tenant **control plane** + **installable SDK** for agentic applications shipped as a **zip** with declarative `config.yaml` and Python subclasses.
 
-- `platform_sdk/`: shared SDK with telemetry, namespaced state, mock/Kafka broker settings, and base classes.
-- `Platform/`: master/worker orchestration, centralized observability, and the web/API control plane.
-- `App/` and `App 2/`: InboxPilot app artifacts declared through class-path-based `config.yaml` files.
+**Full architecture:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)  
+**Cursor / agent rules:** [CLAUDE.md](CLAUDE.md)  
+**Historical roadmap:** [refactor.md](refactor.md)
 
-## Refactored Architecture
+---
 
-### Phase 1: Observability
+## Quick start
 
-- Central telemetry is written to `Platform/data/telemetry/events.jsonl`.
-- Every event uses a structured JSON schema with:
-  - `timestamp`
-  - `component_type`
-  - `tenant_id`
-  - `node_id`
-  - `message`
-  - `status`
-- `Platform/observability/platform_monitor.py` can filter and stream telemetry.
+### Prerequisites
 
-### Phase 2: SDK Extraction
+- Python **3.11+** (3.14 works with current dependency pins on your machine)
+- **Docker** (for `./build.sh` infra: Mongo + Kafka)
+- Optional: **MongoDB** already running if you only use `./run.sh` and want registry snapshots
 
-- App-local transport logic has been replaced by `platform_sdk/`.
-- `LocalMockManager` supports offline execution and tests.
-- Base classes:
-  - `BaseAgent`
-  - `BaseService`
-  - `BaseTool`
-- App configs now declare class paths directly instead of shell commands.
+### Install the SDK (app or test checkout)
 
-### Phase 3-5: Platform Orchestration
+```bash
+pip install -e .
+# optional Kafka client for broker mode kafka:
+pip install -e ".[kafka]"
+```
 
-- `Platform/master_node.py` manages artifacts, placements, deployments, and scaling.
-- `Platform/worker_node.py` extracts app zip artifacts and dynamically loads classes with `importlib`.
-- Deployments are tenant-scoped and run through the SDK broker.
-- Scaling adds more component replicas across the worker pool.
+### Run the platform (recommended: infra + supervisor)
 
-## Running The Platform
+Starts Mongo, Kafka, then a **long-lived supervisor** (uvicorn + small lifecycle stub processes):
+
+```bash
+./build.sh
+```
+
+Open **http://localhost:8080** unless `PORT` overrides it (Dockerfile uses `PORT=8000` → **http://localhost:8000** in compose).
+
+### Run the platform (quick dev: HTTP only)
 
 ```bash
 ./run.sh
 ```
 
-This starts the refactored FastAPI control plane with the master/worker runtime.
+Creates `.venv`, `pip install -e .`, installs `Platform/requirements.txt`, runs `python -m Platform.platform_service`.
 
-Default UI:
+### Docker Compose (Mongo + Kafka + platform container)
 
-- `http://localhost:8080`
+```bash
+docker compose up -d --build
+```
 
-## Running Observability
+---
+
+## Repository tree (logical)
+
+```
+.
+├── pyproject.toml              # installable package: platform-sdk → platform_sdk/
+├── Dockerfile                  # image: SDK + Platform, CMD = master_supervisor
+├── docker-compose.yml          # mongo, kafka, platform
+├── build.sh                    # docker compose up (mongo+kafka) + master_supervisor
+├── run.sh                      # venv + FastAPI only
+├── CLAUDE.md                   # short agent/workspace rules
+├── refactor.md                 # historical phased plan
+├── docs/
+│   └── ARCHITECTURE.md         # detailed architecture + high-level overview
+├── platform_sdk/               # BaseComponent, PlatformClient, transport, telemetry, RuntimeLoader, launch
+├── Platform/
+│   ├── platform_service.py     # FastAPI + static web
+│   ├── master_node.py
+│   ├── worker_node.py
+│   ├── paths.py                # DATA_DIR, MONGO_URI, …
+│   ├── status_store.py         # UI status timeline + telemetry on append
+│   ├── registry_store.py       # Mongo deployment_snapshots
+│   ├── daemons/                # master_supervisor, lifecycle stubs
+│   ├── observability/          # telemetry re-exports, platform_monitor.py, logger
+│   └── web/                    # index.html, script.js, style.css
+├── App/                        # reference InboxPilot app (zip this for upload)
+│   ├── config.yaml
+│   ├── requirements.txt
+│   └── inboxpilot/
+├── App 2/                      # alternate copy of the same pattern
+├── demos/empty_app_template/   # minimal demo artefact + README
+└── tests/                      # pytest suite
+```
+
+`Platform/data/` is **created at runtime** and is **gitignored** (uploads, telemetry, master/worker state).
+
+---
+
+## Typical workflow (UI or API)
+
+1. **Zip** `App/` (or your app): `zip -r app.zip App/`
+2. **Inspect** — `POST /api/inspect` with the zip → lists components from `config.yaml`
+3. **Build** — `POST /api/build` with `deployment_id` → stores artefact, returns `build_id`
+4. **Deploy** — `POST /api/deploy` with `build_id`, optional `tenant_id`, optional **`instances`** map (`{ "classify": 2, … }`). Empty map ⇒ one replica per component.
+5. **Call app** — `POST /api/tenants/{tenant_id}/orchestrate` with JSON body (email fields for InboxPilot).
+6. **Scale** — `POST /api/scale` with `component_id`, `replicas`, optional `tenant_id`
+7. **Registry** (Mongo up) — `GET /api/registry/deployments`
+
+---
+
+## Configuration rules (apps)
+
+- **`config.yaml`**: `app`, `platform`, `messaging`, `components` with **`class_path`** and **`kind`** only for processes — **no** `command`, **no** `instances` in the zip.
+- **Replica counts** are supplied only at **deploy** time; the master writes `instances.yaml` and `pod.yaml` under `Platform/data/runtime/deployments/<tenant>/`.
+- **Local tests without Kafka:** `platform.broker: local_mock` in YAML (default).
+
+---
+
+## Observability
 
 ```bash
 python Platform/observability/platform_monitor.py --follow
+python Platform/observability/platform_monitor.py --tenant-id tenant-a --limit 50
 ```
 
-Useful filters:
+Telemetry file: `Platform/data/telemetry/events.jsonl` (override with `PLATFORM_TELEMETRY_DIR`).
 
-- `--tenant-id tenant-a`
-- `--node-id worker-1`
-- `--service classify`
-- `--status running`
+---
 
 ## Testing
 
 ```bash
-python -m pytest -q tests
+export PYTHONPATH=".:./App${PYTHONPATH:+:$PYTHONPATH}"
+python -m pytest tests/ -q
 ```
 
-The tests cover:
+---
 
-- telemetry ingestion and filtering
-- local mock broker behavior
-- namespaced state isolation
-- master/worker deployment, tenant isolation, and scaling flow
+## Licence / course context
+
+Course / internal project; not published as open-source on PyPI. The `pyproject.toml` name `platform-sdk` is for **editable local installs** only unless you publish it.

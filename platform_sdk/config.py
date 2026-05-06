@@ -9,10 +9,12 @@ import yaml
 
 @dataclass(slots=True)
 class ComponentDefinition:
+    """Declared in ``config.yaml``. Replica counts are set only at deploy time."""
+
     component_id: str
     kind: str
     class_path: str
-    instances: int = 1
+    instances: int = 1  # placeholder; always overridden by deploy-time ``instances.yaml``
     route: str = ""
     expose_http: bool = False
     settings: dict[str, Any] = field(default_factory=dict)
@@ -65,6 +67,16 @@ def load_app_config(path: str | Path) -> AppConfig:
     components: list[ComponentDefinition] = []
     for component_id, spec in components_cfg.items():
         spec_map = _as_dict(spec, label=f"components.{component_id}")
+        if "command" in spec_map:
+            raise ValueError(
+                f"components.{component_id} must not declare 'command'; "
+                "the platform starts components from class_path only."
+            )
+        if "instances" in spec_map:
+            raise ValueError(
+                f"components.{component_id} must not declare 'instances'; "
+                "set replica counts at deploy time (API: instances map, persisted as instances.yaml)."
+            )
         class_path = str(spec_map.get("class_path", "")).strip()
         if not class_path:
             raise ValueError(f"components.{component_id}.class_path is required")
@@ -73,11 +85,6 @@ def load_app_config(path: str | Path) -> AppConfig:
             raise ValueError(
                 f"components.{component_id}.kind must be one of service, agent, tool"
             )
-        instances_raw = spec_map.get("instances", 1)
-        try:
-            instances = max(1, int(instances_raw))
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"components.{component_id}.instances must be an integer") from exc
         route = str(spec_map.get("route", "")).strip()
         expose_http = bool(spec_map.get("expose_http", False))
         settings = _as_dict(spec_map.get("settings"), label=f"components.{component_id}.settings")
@@ -86,7 +93,7 @@ def load_app_config(path: str | Path) -> AppConfig:
                 component_id=str(component_id),
                 kind=kind,
                 class_path=class_path,
-                instances=instances,
+                instances=1,
                 route=route,
                 expose_http=expose_http,
                 settings=settings,

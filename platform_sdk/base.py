@@ -6,7 +6,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any
 
-from .broker import BrokerClient, BrokerSettings, LocalMockManager, get_local_mock_manager
+from .broker import LocalMockManager, PlatformClient, PlatformTransportSettings, get_local_mock_manager
 from .state_store import NamespacedStateStore
 from .telemetry import emit_telemetry
 
@@ -22,6 +22,13 @@ class ComponentContext:
     component_config: dict[str, Any] = field(default_factory=dict)
     state_root: str | None = None
 
+    @property
+    def app_id(self) -> str:
+        app = self.app_config.get("app", {})
+        if isinstance(app, dict):
+            return str(app.get("app_id", "app")).strip() or "app"
+        return "app"
+
 
 class BaseComponent(ABC):
     component_kind = "component"
@@ -30,15 +37,16 @@ class BaseComponent(ABC):
         self,
         context: ComponentContext,
         *,
-        broker: BrokerClient | None = None,
+        broker: PlatformClient | None = None,
         mock_manager: LocalMockManager | None = None,
     ) -> None:
         self.context = context
         self._mock_manager = mock_manager or get_local_mock_manager()
-        self._broker = broker or BrokerClient(
-            BrokerSettings(
+        self._broker = broker or PlatformClient(
+            PlatformTransportSettings(
                 mode=str(context.app_config.get("platform", {}).get("broker", "local_mock")),
                 tenant_id=context.tenant_id,
+                app_id=context.app_id,
                 bootstrap_servers=str(
                     context.app_config.get("messaging", {}).get("kafka", {}).get(
                         "bootstrap_servers",
@@ -69,6 +77,7 @@ class BaseComponent(ABC):
             return
         self._mock_manager.register(
             tenant_id=self.context.tenant_id,
+            app_id=self.context.app_id,
             component_kind=self.context.component_kind,
             component_name=self.context.component_id,
             instance_id=self.context.instance_id,
@@ -87,6 +96,7 @@ class BaseComponent(ABC):
             return
         self._mock_manager.deregister(
             tenant_id=self.context.tenant_id,
+            app_id=self.context.app_id,
             component_kind=self.context.component_kind,
             component_name=self.context.component_id,
             instance_id=self.context.instance_id,
@@ -117,14 +127,35 @@ class BaseComponent(ABC):
             payload=payload or {},
         )
 
-    async def call_agent(self, name: str, trace_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        return await self._broker.call_agent(name, trace_id, payload)
+    async def call_agent(
+        self,
+        name: str,
+        trace_id: str,
+        payload: dict[str, Any],
+        *,
+        target_app_id: str | None = None,
+    ) -> dict[str, Any]:
+        return await self._broker.call_agent(name, trace_id, payload, target_app_id=target_app_id)
 
-    async def call_tool(self, name: str, trace_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        return await self._broker.call_tool(name, trace_id, payload)
+    async def call_tool(
+        self,
+        name: str,
+        trace_id: str,
+        payload: dict[str, Any],
+        *,
+        target_app_id: str | None = None,
+    ) -> dict[str, Any]:
+        return await self._broker.call_tool(name, trace_id, payload, target_app_id=target_app_id)
 
-    async def call_service(self, name: str, trace_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        return await self._broker.call_service(name, trace_id, payload)
+    async def call_service(
+        self,
+        name: str,
+        trace_id: str,
+        payload: dict[str, Any],
+        *,
+        target_app_id: str | None = None,
+    ) -> dict[str, Any]:
+        return await self._broker.call_service(name, trace_id, payload, target_app_id=target_app_id)
 
     async def emit_trace(self, trace_id: str, source: str, event: dict[str, Any]) -> None:
         await self._broker.emit_trace(trace_id, source, event)

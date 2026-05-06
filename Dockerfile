@@ -2,13 +2,16 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
-# Install dependencies first (layer caching)
-COPY Platform/requirements.txt ./requirements.txt
-RUN pip install --no-cache-dir -r requirements.txt
+COPY pyproject.toml ./pyproject.toml
+COPY platform_sdk ./platform_sdk
+RUN pip install --no-cache-dir -e .
 
-# Copy platform source
+COPY Platform/requirements.txt ./Platform/requirements.txt
+RUN pip install --no-cache-dir -r Platform/requirements.txt
+
 COPY Platform/ ./Platform/
 
 EXPOSE 8000
+ENV PORT=8000
 
-CMD ["python", "Platform/platform_service.py"]
+CMD ["python", "-m", "Platform.daemons.master_supervisor"]
